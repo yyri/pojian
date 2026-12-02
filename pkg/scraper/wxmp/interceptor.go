@@ -292,8 +292,16 @@ const articleRefererGap = 2 * time.Minute
 type article_open_state struct {
 	mu            sync.Mutex
 	last_opened   time.Time
+	last_url      string // 最近一次打开的干净URL，落盘供查阅
 	last_seen     time.Time // 最近一次带该文章 Referer 的请求时间
 	reload_seen   bool      // 文章页面正在（重新）加载的标记，由首个带 Referer 的请求消费
+}
+
+// set_last_url 记录最近一次打开的URL
+func (s *article_open_state) set_last_url(u string) {
+	s.mu.Lock()
+	s.last_url = u
+	s.mu.Unlock()
 }
 
 // get_article_state 取或创建文章去重状态
@@ -372,6 +380,7 @@ func handle_article_page_load(ctx *echo.Context, states *sync.Map, persist_path 
 		if logger != nil {
 			logger.Info().Str("article", clean_url).Msg("pojian open article in system browser")
 		}
+		state.set_last_url(clean_url)
 		if persist_path != "" {
 			save_article_states(states, persist_path)
 		}
@@ -507,6 +516,7 @@ func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_p
 	if logger != nil {
 		logger.Info().Str("component", "pojian-diag").Str("via", "referer-fallback").Str("article", clean_url).Msg("pojian open article in system browser")
 	}
+	state.set_last_url(clean_url)
 	if persist_path != "" {
 		save_article_states(states, persist_path)
 	}
@@ -630,31 +640,46 @@ const article_close_snippet_duplicate = `
 `
 
 // load_article_states 破茧：启动时从磁盘恢复去重状态（只恢复窗口内的条目）
+// persisted_article_record 破茧：去重状态落盘条目（新格式，含完整链接便于查阅）
+type persisted_article_record struct {
+	URL      string `json:"url,omitempty"`
+	OpenedAt string `json:"opened_at"`
+}
+
 func load_article_states(states *sync.Map, path string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
-	var persisted map[string]string
+	var persisted map[string]json.RawMessage
 	if err := json.Unmarshal(data, &persisted); err != nil {
 		return
 	}
 	now := time.Now()
-	for key, ts := range persisted {
-		opened_at, err := time.Parse(time.RFC3339, ts)
+	for key, raw := range persisted {
+		var record persisted_article_record
+		if err := json.Unmarshal(raw, &record); err != nil || record.OpenedAt == "" {
+			// 兼容旧格式（值为纯时间戳字符串）
+			var ts string
+			if err := json.Unmarshal(raw, &ts); err != nil {
+				continue
+			}
+			record = persisted_article_record{OpenedAt: ts}
+		}
+		opened_at, err := time.Parse(time.RFC3339, record.OpenedAt)
 		if err != nil {
 			continue
 		}
 		if now.Sub(opened_at) >= articleOpenDedupWindow {
 			continue
 		}
-		states.Store(key, &article_open_state{last_opened: opened_at})
+		states.Store(key, &article_open_state{last_opened: opened_at, last_url: record.URL})
 	}
 }
 
 // save_article_states 破茧：打开文章后把去重状态落盘（窗口外条目顺手清理）
 func save_article_states(states *sync.Map, path string) {
-	snapshot := make(map[string]string)
+	snapshot := make(map[string]persisted_article_record)
 	now := time.Now()
 	states.Range(func(k, v any) bool {
 		state, ok := v.(*article_open_state)
@@ -663,11 +688,12 @@ func save_article_states(states *sync.Map, path string) {
 		}
 		state.mu.Lock()
 		opened_at := state.last_opened
+		last_url := state.last_url
 		state.mu.Unlock()
 		if opened_at.IsZero() || now.Sub(opened_at) >= articleOpenDedupWindow {
 			return true
 		}
-		snapshot[k.(string)] = opened_at.Format(time.RFC3339)
+		snapshot[k.(string)] = persisted_article_record{URL: last_url, OpenedAt: opened_at.Format(time.RFC3339)}
 		return true
 	})
 	data, err := json.MarshalIndent(snapshot, "", "  ")

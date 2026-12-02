@@ -2,6 +2,7 @@ package wxmp
 
 import (
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -190,16 +191,39 @@ func TestArticleStatesPersistRoundTrip(t *testing.T) {
 	path := dir + "/pojian_opened_articles.json"
 
 	var states sync.Map
-	states.Store("k1", &article_open_state{last_opened: time.Now().Add(-time.Hour)})
+	states.Store("k1", &article_open_state{last_opened: time.Now().Add(-time.Hour), last_url: "https://mp.weixin.qq.com/s?__biz=k1"})
 	states.Store("k2", &article_open_state{last_opened: time.Now().Add(-articleOpenDedupWindow * 2)}) // 窗口外，应被清理
 	save_article_states(&states, path)
 
 	var restored sync.Map
 	load_article_states(&restored, path)
-	if _, ok := restored.Load("k1"); !ok {
-		t.Error("k1 within window should be restored")
+	v, ok := restored.Load("k1")
+	if !ok {
+		t.Fatal("k1 within window should be restored")
+	}
+	if v.(*article_open_state).last_url != "https://mp.weixin.qq.com/s?__biz=k1" {
+		t.Errorf("k1 url should be restored, got %q", v.(*article_open_state).last_url)
 	}
 	if _, ok := restored.Load("k2"); ok {
 		t.Error("k2 outside window should be pruned")
+	}
+}
+
+func TestArticleStatesPersistLegacyFormat(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/pojian_opened_articles.json"
+	// 旧格式：值为纯时间戳字符串
+	legacy := "{\n  \"biz=old&mid=1&idx=1&sn=x\": \"" + time.Now().Add(-time.Hour).Format(time.RFC3339) + "\"\n}"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var states sync.Map
+	load_article_states(&states, path)
+	v, ok := states.Load("biz=old&mid=1&idx=1&sn=x")
+	if !ok {
+		t.Fatal("legacy format entry should be restored")
+	}
+	if v.(*article_open_state).last_opened.IsZero() {
+		t.Error("legacy entry timestamp should be parsed")
 	}
 }
