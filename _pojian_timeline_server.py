@@ -31,6 +31,22 @@ def write_runtime(opts):
     json.dump(cur, open(RUNTIME_FILE, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
     return cur
 
+
+HIDDEN_FILE = os.path.join(HERE, 'pojian_hidden.json')
+
+
+def read_hidden():
+    if os.path.exists(HIDDEN_FILE):
+        try:
+            return set(json.load(open(HIDDEN_FILE, encoding='utf-8')))
+        except Exception:
+            return set()
+    return set()
+
+
+def write_hidden(keys):
+    json.dump(sorted(keys), open(HIDDEN_FILE, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+
 STATE = {'articles': [], 'accounts': [], 'last_refresh': 0, 'refreshing': False, 'error': ''}
 LOCK = threading.Lock()
 CFG = {'port': 2024, 'interval': 300, 'max_accounts': 60, 'per_account': 12}
@@ -174,6 +190,11 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 .imgtag{display:inline-block;font-size:10.5px;color:#fff;background:#fa9d3b;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
 .origtag{display:inline-block;font-size:10.5px;color:#fff;background:#07c160;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
 .reposttag{display:inline-block;font-size:10.5px;color:#fff;background:#9aa0a6;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
+.main{display:flex;align-items:baseline;gap:6px}
+.mtitle{flex:1}
+.skipbtn{flex:none;font-size:11px;color:#999;background:#f0f0f0;border:none;border-radius:4px;padding:2px 9px;cursor:pointer}
+.skipbtn:hover{background:#e0e0e0;color:#333}
+.phidden{opacity:.45}
 .main a:hover{color:var(--g)}
 .dg{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.4}
 .subs{margin-top:6px;padding-left:10px;border-left:2px solid #e8f7ee}
@@ -188,6 +209,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 <div class="ctrl">
 <select id="acc"><option value="">全部公众号</option></select>
 <select id="kind"><option value="">全部类型</option><option value="article">普通文章</option><option value="image">贴图</option></select>
+<label style="font-size:13px;color:#666;display:flex;align-items:center;gap:4px;white-space:nowrap"><input type="checkbox" id="showHidden" style="flex:none;min-width:0">显示已跳过</label>
 <input id="q" placeholder="搜索标题 / 摘要…">
 <button id="rf" onclick="doRefresh()">刷新</button>
 <a href="/settings" style="font-size:14px;color:#07c160;text-decoration:none;padding:7px 10px">设置</a>
@@ -204,10 +226,12 @@ function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>'
 function isImg(x){return x.show_type==5||(x.url||'').indexOf('image_detail')>=0;}
 function tags(x){var t='';if(isImg(x))t+='<span class="imgtag">贴图</span>';if(x.copyright==11)t+='<span class="origtag">原创</span>';else if(x.copyright==100)t+='<span class="reposttag">转载</span>';return t;}
 function link(x){return tags(x)+(x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title));}
+let HIDDEN=new Set();
 function render(){
  const q=document.getElementById('q').value.trim().toLowerCase();
  const acc=document.getElementById('acc').value;
  const kind=document.getElementById('kind').value;
+ const showHidden=document.getElementById('showHidden').checked;
  let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q))&&(!kind||(kind==='image'?isImg(x):!isImg(x))));
  const list=document.getElementById('list');
  if(!items.length){list.innerHTML='<div class="empty">没有匹配的文章</div>';return;}
@@ -215,34 +239,45 @@ function render(){
  for(const x of items){
    const d=day(x.time);
    const D=days[d]||(days[d]={});
-   const A=D[x.biz]||(D[x.biz]={name:x.account,latest:0,pushes:{}});
+   const A=D[x.biz]||(D[x.biz]={name:x.account,biz:x.biz,latest:0,pushes:{}});
    A.latest=Math.max(A.latest,x.time);
    const pid=x.push_id||('t'+x.title);
-   const P=A.pushes[pid]||(A.pushes[pid]={main:null,subs:[],time:x.time});
+   const P=A.pushes[pid]||(A.pushes[pid]={main:null,subs:[],time:x.time,pid:pid});
    P.time=Math.max(P.time,x.time);
    if(x.role==='sub')P.subs.push(x);else P.main=x;
  }
  let html='';
  for(const d of Object.keys(days).sort().reverse()){
-   html+='<div class="day">'+d+'</div><div class="grid">';
+   let grid='';
    const accs=Object.values(days[d]).sort((a,b)=>b.latest-a.latest);
    for(const A of accs){
      const pushes=Object.values(A.pushes).sort((a,b)=>b.time-a.time);
-     let inner='';
+     let inner='';let shown=0;
      for(const P of pushes){
-       inner+='<div class="push">';
-       if(P.main){inner+='<div class="main"><span class="pt">'+fmt(P.main.time)+'</span>'+link(P.main)+'</div>'
+       const key=A.biz+'|'+P.pid;
+       const hid=HIDDEN.has(key);
+       if(hid&&!showHidden)continue;
+       shown++;
+       inner+='<div class="push'+(hid?' phidden':'')+'">';
+       if(P.main){inner+='<div class="main"><span class="pt">'+fmt(P.main.time)+'</span><span class="mtitle">'+link(P.main)+'</span><button class="skipbtn" data-key="'+esc(key)+'" onclick="toggleSkip(this)">'+(hid?'恢复':'跳过')+'</button></div>'
          +(P.main.digest?'<div class="dg">'+esc(P.main.digest.slice(0,60))+'</div>':'');}
        if(P.subs.length){inner+='<div class="subs">';
          for(const s of P.subs)inner+='<div class="sub"><span class="pt">'+fmt(s.time)+'</span>'+link(s)+'</div>';
          inner+='</div>';}
        inner+='</div>';
      }
-     html+='<div class="card"><div class="aname"><span>'+esc(A.name)+'</span><span class="cnt">'+pushes.length+' 条</span></div>'+inner+'</div>';
+     if(shown)grid+='<div class="card"><div class="aname"><span>'+esc(A.name)+'</span><span class="cnt">'+shown+' 条</span></div>'+inner+'</div>';
    }
-   html+='</div>';
+   if(grid)html+='<div class="day">'+d+'</div><div class="grid">'+grid+'</div>';
  }
- list.innerHTML=html;
+ list.innerHTML=html||'<div class="empty">没有匹配的文章（可能都被跳过了，勾选“显示已跳过”查看）</div>';
+}
+async function loadHidden(){try{var r=await fetch('/hidden');var j=await r.json();HIDDEN=new Set(j.hidden||[]);}catch(e){}}
+async function toggleSkip(btn){
+ var key=btn.dataset.key;var act=HIDDEN.has(key)?'remove':'add';
+ try{await fetch('/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:act,key:key})});}catch(e){}
+ if(act==='add')HIDDEN.add(key);else HIDDEN.delete(key);
+ render();
 }
 async function load(){
  try{await fetch('/refresh',{method:'POST'});}catch(e){}
@@ -253,6 +288,7 @@ async function load(){
  sel.value=biz||cur;
  const m=document.getElementById('meta');
  m.textContent=DATA.length+' 篇 · 更新于 '+new Date(j.last_refresh*1000).toLocaleTimeString()+(j.refreshing?' · 刷新中…':'');
+ await loadHidden();
  render();
 }
 async function doRefresh(){
@@ -263,6 +299,7 @@ async function doRefresh(){
 document.getElementById('q').addEventListener('input',render);
 document.getElementById('acc').addEventListener('change',render);
 document.getElementById('kind').addEventListener('change',render);
+document.getElementById('showHidden').addEventListener('change',render);
 load();setInterval(load,10000);
 </script></body></html>"""
 
@@ -347,6 +384,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, SETTINGS_HTML, 'text/html; charset=utf-8')
         elif p == '/options':
             self._send(200, json.dumps(read_runtime(), ensure_ascii=False))
+        elif p == '/hidden':
+            self._send(200, json.dumps({'hidden': sorted(read_hidden())}, ensure_ascii=False))
         else:
             self._send(404, json.dumps({'error': 'not found'}))
 
@@ -362,6 +401,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
                 cur = write_runtime({k: bool(body[k]) for k in ('openArticle', 'openTimeline') if k in body})
                 self._send(200, json.dumps(cur, ensure_ascii=False))
+            except Exception as e:
+                self._send(400, json.dumps({'error': str(e)}))
+        elif p == '/hidden':
+            try:
+                n = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
+                keys = read_hidden()
+                key = body.get('key', '')
+                if key:
+                    if body.get('action') == 'remove':
+                        keys.discard(key)
+                    else:
+                        keys.add(key)
+                    write_hidden(keys)
+                self._send(200, json.dumps({'hidden': sorted(keys)}, ensure_ascii=False))
             except Exception as e:
                 self._send(400, json.dumps({'error': str(e)}))
         else:
