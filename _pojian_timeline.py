@@ -50,16 +50,19 @@ def getmsg(a, count=10):
             continue
         push_id = comm.get('id', 0)
         main_title = ext.get('title', '')
+        main_url = ext.get('content_url', '').replace('&amp;', '&')
         arts.append({'title': main_title, 'digest': ext.get('digest', ''),
-                     'url': ext.get('content_url', '').replace('&amp;', '&'),
+                     'url': main_url,
                      'cover': ext.get('cover', ''), 'time': comm.get('datetime', 0),
-                     'biz': a['biz'], 'role': 'main', 'push_id': push_id, 'main_title': main_title})
+                     'biz': a['biz'], 'role': 'main', 'push_id': push_id, 'main_title': main_title,
+                     'show_type': ext.get('item_show_type', 0)})
         for sub in ext.get('multi_app_msg_item_list', []):
             if sub.get('title'):
                 arts.append({'title': sub.get('title', ''), 'digest': sub.get('digest', ''),
                              'url': sub.get('content_url', '').replace('&amp;', '&'),
                              'cover': sub.get('cover', ''), 'time': comm.get('datetime', 0),
-                             'biz': a['biz'], 'role': 'sub', 'push_id': push_id, 'main_title': main_title})
+                             'biz': a['biz'], 'role': 'sub', 'push_id': push_id, 'main_title': main_title,
+                             'show_type': sub.get('item_show_type', ext.get('item_show_type', 0))})
     return arts, None
 
 def main():

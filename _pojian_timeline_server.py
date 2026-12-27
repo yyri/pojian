@@ -171,6 +171,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 .push:first-of-type{border-top:none}
 .pt{font-size:11px;color:#bbb;margin-right:6px}
 .main a{font-size:14.5px;color:var(--tx);text-decoration:none;line-height:1.45;font-weight:500}
+.imgtag{display:inline-block;font-size:10.5px;color:#fff;background:#fa9d3b;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
 .main a:hover{color:var(--g)}
 .dg{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.4}
 .subs{margin-top:6px;padding-left:10px;border-left:2px solid #e8f7ee}
@@ -184,6 +185,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 <h1><span class="dot"></span>破茧公众号时间线</h1>
 <div class="ctrl">
 <select id="acc"><option value="">全部公众号</option></select>
+<select id="kind"><option value="">全部类型</option><option value="article">普通文章</option><option value="image">贴图</option></select>
 <input id="q" placeholder="搜索标题 / 摘要…">
 <button id="rf" onclick="doRefresh()">刷新</button>
 <a href="/settings" style="font-size:14px;color:#07c160;text-decoration:none;padding:7px 10px">设置</a>
@@ -197,11 +199,13 @@ const biz=new URLSearchParams(location.search).get('biz')||'';
 function fmt(t){const d=new Date(t*1000);const p=n=>String(n).padStart(2,'0');return p(d.getHours())+':'+p(d.getMinutes());}
 function day(t){const d=new Date(t*1000);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
-function link(x){return x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title);}
+function isImg(x){return x.show_type==5||(x.url||'').indexOf('image_detail')>=0;}
+function link(x){var tag=isImg(x)?'<span class="imgtag">贴图</span>':'';return tag+(x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title));}
 function render(){
  const q=document.getElementById('q').value.trim().toLowerCase();
  const acc=document.getElementById('acc').value;
- let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q)));
+ const kind=document.getElementById('kind').value;
+ let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q))&&(!kind||(kind==='image'?isImg(x):!isImg(x))));
  const list=document.getElementById('list');
  if(!items.length){list.innerHTML='<div class="empty">没有匹配的文章</div>';return;}
  const days={};
@@ -255,6 +259,7 @@ async function doRefresh(){
 }
 document.getElementById('q').addEventListener('input',render);
 document.getElementById('acc').addEventListener('change',render);
+document.getElementById('kind').addEventListener('change',render);
 load();setInterval(load,10000);
 </script></body></html>"""
 
