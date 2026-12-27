@@ -12,6 +12,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROBE = os.path.join(HERE, 'pojian_credential_probe.log')
 NAMES_FILE = os.path.join(HERE, '_pojian_account_names.json')
 DATA_FILE = os.path.join(HERE, '_pojian_timeline.json')
+RUNTIME_FILE = os.path.join(HERE, 'pojian_runtime.json')
+
+
+def read_runtime():
+    opts = {'openArticle': False, 'openTimeline': True}
+    if os.path.exists(RUNTIME_FILE):
+        try:
+            opts.update(json.load(open(RUNTIME_FILE, encoding='utf-8')))
+        except Exception:
+            pass
+    return opts
+
+
+def write_runtime(opts):
+    cur = read_runtime()
+    cur.update(opts)
+    json.dump(cur, open(RUNTIME_FILE, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    return cur
 
 STATE = {'articles': [], 'accounts': [], 'last_refresh': 0, 'refreshing': False, 'error': ''}
 LOCK = threading.Lock()
@@ -168,6 +186,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 <select id="acc"><option value="">全部公众号</option></select>
 <input id="q" placeholder="搜索标题 / 摘要…">
 <button id="rf" onclick="doRefresh()">刷新</button>
+<a href="/settings" style="font-size:14px;color:#07c160;text-decoration:none;padding:7px 10px">设置</a>
 <span class="meta" id="meta"></span>
 </div>
 </header>
@@ -240,6 +259,48 @@ load();setInterval(load,10000);
 </script></body></html>"""
 
 
+SETTINGS_HTML = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>破茧设置</title>
+<style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#f6f7f9;margin:0;color:#1a1a1a}
+header{background:#fff;padding:16px 20px;border-bottom:1px solid #eee;font-size:18px;font-weight:600}
+main{max-width:640px;margin:0 auto;padding:24px 16px}
+.card{background:#fff;border-radius:12px;padding:18px 20px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.row .txt h3{margin:0 0 4px;font-size:15px}
+.row .txt p{margin:0;font-size:13px;color:#888;line-height:1.4}
+.sw{position:relative;width:48px;height:28px;flex:none}
+.sw input{opacity:0;width:0;height:0}
+.sl{position:absolute;inset:0;background:#ccc;border-radius:28px;transition:.2s;cursor:pointer}
+.sl:before{content:"";position:absolute;width:22px;height:22px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.sw input:checked+.sl{background:#07c160}
+.sw input:checked+.sl:before{transform:translateX(20px)}
+.note{font-size:13px;color:#888;line-height:1.6;margin-top:8px}
+a{color:#07c160;text-decoration:none}
+#msg{font-size:13px;color:#07c160;margin-top:12px;min-height:18px}
+</style></head><body>
+<header>破茧设置 · 点开文章时的动作</header>
+<main>
+<div class="card"><div class="row"><div class="txt"><h3>在系统浏览器打开原文</h3><p>点开公众号文章时，用系统默认浏览器打开文章本身去阅读</p></div>
+<label class="sw"><input type="checkbox" id="openArticle"><span class="sl"></span></label></div></div>
+<div class="card"><div class="row"><div class="txt"><h3>在系统浏览器打开时间线</h3><p>点开文章时，用系统默认浏览器打开公众号聚合时间线</p></div>
+<label class="sw"><input type="checkbox" id="openTimeline"><span class="sl"></span></label></div></div>
+<div class="note">两个开关独立：可都开、开一个、或都关。<b>都关</b>＝保持微信原样（文章在微信内打开，不干预）。<br>开关即时生效，无需重启破茧。时间线页面：<a href="/" target="_blank">localhost:2024</a></div>
+<div id="msg"></div>
+</main>
+<script>
+function show(m){var e=document.getElementById('msg');e.textContent=m;setTimeout(function(){e.textContent='';},2000);}
+async function load(){var r=await fetch('/options');var j=await r.json();
+ document.getElementById('openArticle').checked=!!j.openArticle;
+ document.getElementById('openTimeline').checked=!!j.openTimeline;}
+async function save(){var body={openArticle:document.getElementById('openArticle').checked,openTimeline:document.getElementById('openTimeline').checked};
+ var r=await fetch('/options',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(r.ok)show('已保存，即时生效');else show('保存失败');}
+document.getElementById('openArticle').addEventListener('change',save);
+document.getElementById('openTimeline').addEventListener('change',save);
+load();
+</script></body></html>"""
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -250,8 +311,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()
         self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
 
     def do_GET(self):
         p = urllib.parse.urlparse(self.path).path
@@ -265,6 +335,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, json.dumps(payload, ensure_ascii=False))
         elif p == '/health':
             self._send(200, json.dumps({'ok': True, 'articles': len(STATE['articles'])}))
+        elif p == '/settings':
+            self._send(200, SETTINGS_HTML, 'text/html; charset=utf-8')
+        elif p == '/options':
+            self._send(200, json.dumps(read_runtime(), ensure_ascii=False))
         else:
             self._send(404, json.dumps({'error': 'not found'}))
 
@@ -274,6 +348,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not STATE['refreshing']:
                 threading.Thread(target=lambda: aggregate(), daemon=True).start()
             self._send(200, json.dumps({'ok': True, 'refreshing': True}))
+        elif p == '/options':
+            try:
+                n = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
+                cur = write_runtime({k: bool(body[k]) for k in ('openArticle', 'openTimeline') if k in body})
+                self._send(200, json.dumps(cur, ensure_ascii=False))
+            except Exception as e:
+                self._send(400, json.dumps({'error': str(e)}))
         else:
             self._send(404, json.dumps({'error': 'not found'}))
 

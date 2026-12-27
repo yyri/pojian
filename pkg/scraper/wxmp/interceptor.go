@@ -99,16 +99,15 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 			// 微信内置浏览器加载文章HTML不走系统代理，但后续的API请求（如 /mp/jsmonitor）会走代理
 			// 我们通过这些请求的 Referer 头来识别正在浏览的文章
 			if settings.OpenInSystemBrowser {
-				// 文章页面（重新）加载时做标记，用于区分"重新点开"与"页面内持续请求"
+				opts := LoadRuntimeOptions(settings.WorkDir)
+				// 文章页面（重新）加载：由运行时开关决定 mock/打开/关窗；全关则不 mock 让文章正常加载
 				if ctx.Req.Method == "GET" && is_article_page_url(ctx.Req.URL) {
-					if settings.CloseWeChatView {
-						// 破茧：文章不在微信内置浏览器打开——直接转系统浏览器并返回自动关闭页
-						handle_article_page_load(ctx, &article_states, opened_articles_path, settings.TimelineUrl, settings.CloseWeChatView, logger)
+					if handle_article_page_load(ctx, &article_states, opened_articles_path, settings.TimelineUrl, settings.CloseWeChatView, opts, logger) {
 						return
 					}
 					mark_article_reload(&article_states, normalize_article_url(ctx.Req.URL))
 				}
-				auto_open_article_from_referer(ctx, &article_states, &close_pending, opened_articles_path, settings.CloseWeChatView, settings.TimelineUrl, logger)
+				auto_open_article_from_referer(ctx, &article_states, &close_pending, opened_articles_path, settings.CloseWeChatView, settings.TimelineUrl, opts, logger)
 			}
 			frontend.MockStaticAsset(ctx.Req.URL.Path, ctx.Req.Header, func(status int, headers map[string]string, body string) {
 				ctx.Mock(status, headers, body)
@@ -392,26 +391,24 @@ func timeline_target_url(base, biz string) string {
 	return base + sep + "biz=" + url.QueryEscape(biz)
 }
 
-func handle_article_page_load(ctx *echo.Context, states *sync.Map, persist_path string, timeline_url string, close_wechat_view bool, logger *zerolog.Logger) {
+func handle_article_page_load(ctx *echo.Context, states *sync.Map, persist_path string, timeline_url string, close_wechat_view bool, opts RuntimeOptions, logger *zerolog.Logger) bool {
 	req_url := ctx.Req.URL
-	// 时间线模式：点开文章改为打开时间线（聚焦该号），不走单篇去重
-	if timeline_url != "" {
-		target := timeline_target_url(timeline_url, req_url.Query().Get("__biz"))
-		fmt.Printf("\n破茧 - 打开公众号时间线\n%s\n\n", target)
-		if logger != nil {
-			logger.Info().Str("target", target).Msg("pojian open timeline")
-		}
-		_ = system.OpenURL(target)
-		ctx.Mock(200, map[string]string{
-			"Content-Type":  "text/html; charset=utf-8",
-			"Cache-Control": "no-store",
-		}, build_close_page_html(true, false))
-		return
-	}
+	clean_url := build_clean_article_url(req_url)
 	state := get_article_state(states, normalize_article_url(req_url))
 	should_open, duplicate := state.decide_page_load(time.Now())
-	clean_url := build_clean_article_url(req_url)
-	if should_open {
+	articleWillOpen := opts.OpenArticle && should_open
+	timelineWillOpen := opts.OpenTimeline && timeline_url != ""
+	// 两个开关都关：保持微信原样，不 mock（让文章在微信正常加载）
+	if !articleWillOpen && !timelineWillOpen {
+		if opts.OpenArticle && duplicate {
+			fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
+		}
+		return false
+	}
+	if close_wechat_view {
+		close_foreground_wechat_view(logger)
+	}
+	if articleWillOpen {
 		fmt.Printf("\n破茧 - 在系统浏览器中打开公众号文章\n%s\n\n", clean_url)
 		if logger != nil {
 			logger.Info().Str("article", clean_url).Msg("pojian open article in system browser")
@@ -421,23 +418,19 @@ func handle_article_page_load(ctx *echo.Context, states *sync.Map, persist_path 
 			save_article_states(states, persist_path)
 		}
 		_ = system.OpenURL(clean_url)
-	} else {
+	} else if opts.OpenArticle && duplicate {
 		fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
-		if logger != nil {
-			logger.Info().Str("article", clean_url).Msg("pojian skip duplicate article open")
-		}
+	}
+	if timelineWillOpen {
+		target := timeline_target_url(timeline_url, req_url.Query().Get("__biz"))
+		fmt.Printf("\n破茧 - 在系统浏览器中打开公众号时间线\n%s\n\n", target)
+		_ = system.OpenURL(target)
 	}
 	ctx.Mock(200, map[string]string{
 		"Content-Type":  "text/html; charset=utf-8",
 		"Cache-Control": "no-store",
-	}, build_close_page_html(should_open, duplicate))
-	if logger != nil {
-		logger.Info().
-			Str("component", "pojian-diag").
-			Bool("opened", should_open).
-			Bool("duplicate", duplicate).
-			Msg("article page mocked, close page returned")
-	}
+	}, build_close_page_html(articleWillOpen, duplicate))
+	return true
 }
 
 // truncate_str 截断字符串用于日志
@@ -506,7 +499,7 @@ setTimeout(function () { go_back("t2600"); }, 2600);
 }
 // auto_open_article_from_referer 破茧：从代理请求的 Referer 识别文章并自动在系统浏览器打开
 // （兜底路径：当文章 HTML 请求未走代理时仍可通过 Referer 检测）
-func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_pending *sync.Map, persist_path string, close_wechat_view bool, timeline_url string, logger *zerolog.Logger) {
+func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_pending *sync.Map, persist_path string, close_wechat_view bool, timeline_url string, opts RuntimeOptions, logger *zerolog.Logger) {
 	referer := ctx.Req.Header.Get("Referer")
 	if referer == "" {
 		return
@@ -525,62 +518,56 @@ func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_p
 			f.Close()
 		}
 	}
-	// 时间线模式：点开文章改为打开时间线（聚焦该号），不走单篇去重
-	if timeline_url != "" {
-		target := timeline_target_url(timeline_url, ref_url.Query().Get("__biz"))
-		fmt.Printf("\n破茧 - 打开公众号时间线\n%s\n\n", target)
-		if logger != nil {
-			logger.Info().Str("target", target).Msg("pojian open timeline")
-		}
-		if close_wechat_view {
-			close_foreground_wechat_view(logger)
-		}
-		_ = system.OpenURL(target)
-		return
-	}
-	// 用规范化的URL做去重key（去掉无关参数，保留核心标识）
 	article_key := normalize_article_url(ref_url)
-	if article_key == "" {
-		return
-	}
-	state := get_article_state(states, article_key)
-	should_open, duplicate := state.consume_reload_decision(time.Now())
-	if !should_open && !duplicate {
-		return // 同一次页面浏览期间的后续请求，静默跳过
+	should_open, duplicate := true, false
+	if article_key != "" {
+		state := get_article_state(states, article_key)
+		should_open, duplicate = state.consume_reload_decision(time.Now())
+		if !should_open && !duplicate {
+			return // 同一次页面浏览期间的后续请求，静默跳过
+		}
 	}
 	clean_url := build_clean_article_url(ref_url)
-	// 直接打开场景：文档未走代理无法 mock，等文章页 JS 经过代理时打关窗补丁（覆盖缓存命不中的场合）
-	if close_pending != nil {
+	articleWillOpen := opts.OpenArticle && should_open
+	timelineWillOpen := opts.OpenTimeline && timeline_url != ""
+	// 两个开关都关：保持微信原样，不开系统浏览器、不关微信窗口
+	if !articleWillOpen && !timelineWillOpen {
+		if opts.OpenArticle && duplicate {
+			fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
+		}
+		return
+	}
+	if article_key != "" && close_pending != nil {
 		pending_reason := "opened"
 		if duplicate {
 			pending_reason = "duplicate"
 		}
 		close_pending.Store(article_key, pending_reason)
 	}
-	if duplicate {
-		fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
-		if logger != nil {
-			logger.Info().Str("component", "pojian-diag").Str("via", "referer-fallback").Str("article", clean_url).Msg("pojian skip duplicate article open")
-		}
-		// 文档未经代理、网页手段关不掉，定向关闭前台的微信内置浏览器窗口（此刻它仍是前台）
-		if close_wechat_view {
-			close_foreground_wechat_view(logger)
-		}
-		return
-	}
-	fmt.Printf("\n破茧 - 在系统浏览器中打开公众号文章\n%s\n\n", clean_url)
-	if logger != nil {
-		logger.Info().Str("component", "pojian-diag").Str("via", "referer-fallback").Str("article", clean_url).Msg("pojian open article in system browser")
-	}
-	state.set_last_url(clean_url)
-	if persist_path != "" {
-		save_article_states(states, persist_path)
-	}
 	// 先关微信窗口（此时前台还是微信文章页），再开系统浏览器（避免焦点被抢后关错窗口）
 	if close_wechat_view {
 		close_foreground_wechat_view(logger)
 	}
-	_ = system.OpenURL(clean_url)
+	if articleWillOpen {
+		fmt.Printf("\n破茧 - 在系统浏览器中打开公众号文章\n%s\n\n", clean_url)
+		if logger != nil {
+			logger.Info().Str("component", "pojian-diag").Str("via", "referer-fallback").Str("article", clean_url).Msg("pojian open article in system browser")
+		}
+		if article_key != "" {
+			get_article_state(states, article_key).set_last_url(clean_url)
+		}
+		if persist_path != "" {
+			save_article_states(states, persist_path)
+		}
+		_ = system.OpenURL(clean_url)
+	} else if opts.OpenArticle && duplicate {
+		fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
+	}
+	if timelineWillOpen {
+		target := timeline_target_url(timeline_url, ref_url.Query().Get("__biz"))
+		fmt.Printf("\n破茧 - 在系统浏览器中打开公众号时间线\n%s\n\n", target)
+		_ = system.OpenURL(target)
+	}
 }
 
 // close_foreground_wechat_view 破茧：关闭当前前台的微信内置浏览器窗口（仅当属于 WeChatAppEx 进程）
