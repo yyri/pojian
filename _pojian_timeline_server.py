@@ -58,7 +58,12 @@ def aggregate():
     accts = tl.extract_accounts(PROBE) if os.path.exists(PROBE) else []
     accts = accts[:CFG['max_accounts']]
     names = resolve_names(accts)
-    all_arts, account_list = [], []
+    # 合并策略：载入已有缓存（按biz分组），成功的号更新、过期失败的号保留旧文章，避免掉号
+    store = {}
+    src = STATE['articles'] if STATE['articles'] else (json.load(open(DATA_FILE, encoding='utf-8')) if os.path.exists(DATA_FILE) else [])
+    for x in src:
+        store.setdefault(x.get('biz', ''), []).append(x)
+    account_list = []
     for a in accts:
         biz = a['biz']
         name = names.get(biz, biz)
@@ -66,14 +71,18 @@ def aggregate():
             arts, err = tl.getmsg(a, CFG['per_account'])
         except Exception as e:
             arts, err = None, str(e)[:80]
-        if err:
-            continue
-        for x in arts:
-            x['account'] = name
-            x['biz'] = biz
-        all_arts.extend(arts)
-        account_list.append({'biz': biz, 'name': name, 'count': len(arts)})
+        if not err and arts:
+            for x in arts:
+                x['account'] = name
+                x['biz'] = biz
+            store[biz] = arts
+            fresh = True
+        else:
+            fresh = False  # 凭证过期等：保留该号已有缓存
+        if biz in store and store[biz]:
+            account_list.append({'biz': biz, 'name': name, 'count': len(store[biz]), 'fresh': fresh})
         time.sleep(1.0)
+    all_arts = [x for arts in store.values() for x in arts]
     all_arts.sort(key=lambda x: x.get('time', 0), reverse=True)
     account_list.sort(key=lambda x: x['name'])
     with LOCK:
