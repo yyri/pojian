@@ -172,6 +172,8 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 .pt{font-size:11px;color:#bbb;margin-right:6px}
 .main a{font-size:14.5px;color:var(--tx);text-decoration:none;line-height:1.45;font-weight:500}
 .imgtag{display:inline-block;font-size:10.5px;color:#fff;background:#fa9d3b;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
+.origtag{display:inline-block;font-size:10.5px;color:#fff;background:#07c160;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
+.reposttag{display:inline-block;font-size:10.5px;color:#fff;background:#9aa0a6;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
 .main a:hover{color:var(--g)}
 .dg{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.4}
 .subs{margin-top:6px;padding-left:10px;border-left:2px solid #e8f7ee}
@@ -200,7 +202,8 @@ function fmt(t){const d=new Date(t*1000);const p=n=>String(n).padStart(2,'0');re
 function day(t){const d=new Date(t*1000);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function isImg(x){return x.show_type==5||(x.url||'').indexOf('image_detail')>=0;}
-function link(x){var tag=isImg(x)?'<span class="imgtag">贴图</span>':'';return tag+(x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title));}
+function tags(x){var t='';if(isImg(x))t+='<span class="imgtag">贴图</span>';if(x.copyright==11)t+='<span class="origtag">原创</span>';else if(x.copyright==100)t+='<span class="reposttag">转载</span>';return t;}
+function link(x){return tags(x)+(x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title));}
 function render(){
  const q=document.getElementById('q').value.trim().toLowerCase();
  const acc=document.getElementById('acc').value;
