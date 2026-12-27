@@ -308,12 +308,13 @@ function isImg(x){return x.show_type==5||(x.url||'').indexOf('image_detail')>=0;
 function tags(x){var t='';if(isImg(x))t+='<span class="imgtag">贴图</span>';if(x.copyright==11)t+='<span class="origtag">原创</span>';else if(x.copyright==100)t+='<span class="reposttag">转载</span>';return t;}
 function link(x){return tags(x)+(x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title));}
 let HIDDEN=new Set();
-function buildCard(A,showHidden){
+function buildCard(A,showHidden,skipOpened){
  const pushes=Object.values(A.pushes).sort((a,b)=>b.time-a.time);
  let inner='';let shown=0;
  for(const P of pushes){
    const key=A.biz+'|'+P.pid;const hid=HIDDEN.has(key);
    if(hid&&!showHidden)continue;
+   if(skipOpened&&P.main&&P.main.opened_recent)continue; // 主文章近7天已读→整条推送(含子文章)隐藏
    shown++;
    inner+='<div class="push'+(hid?' phidden':'')+'">';
    if(P.main){inner+='<div class="main"><span class="pt">'+fmt(P.main.time)+'</span><span class="mtitle">'+(hid?'<span class="skiptag">已跳过</span>':'')+link(P.main)+'</span><button class="skipbtn" data-key="'+esc(key)+'" onclick="toggleSkip(this)">'+(hid?'恢复':'跳过')+'</button></div>'
@@ -332,7 +333,7 @@ function render(){
  const kind=document.getElementById('kind').value;
  const showHidden=document.getElementById('showHidden').checked;
  const skipOpened=document.getElementById('swSkipOpened').checked;
- let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q))&&(!kind||(kind==='image'?isImg(x):!isImg(x)))&&(!skipOpened||!x.opened_recent));
+ let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q))&&(!kind||(kind==='image'?isImg(x):!isImg(x))));
  const list=document.getElementById('list');
  const empty='<div class="empty">没有匹配的文章（可能都被跳过了，勾选“显示已跳过”查看）</div>';
  if(!items.length){list.innerHTML=empty;return;}
@@ -353,14 +354,14 @@ function render(){
    // 单一公众号：每天一块，3列并排，避免每天一篇时浪费宽度
    let blocks='';
    for(const d of dayKeys){
-     let cards='';for(const A of Object.values(days[d]))cards+=buildCard(A,showHidden);
+     let cards='';for(const A of Object.values(days[d]))cards+=buildCard(A,showHidden,skipOpened);
      if(cards)blocks+='<div class="dayblock"><div class="day">'+d+'</div>'+cards+'</div>';
    }
    html=blocks?'<div class="daygrid">'+blocks+'</div>':empty;
  }else{
    for(const d of dayKeys){
      let grid='';const accs=Object.values(days[d]).sort((a,b)=>b.latest-a.latest);
-     for(const A of accs)grid+=buildCard(A,showHidden);
+     for(const A of accs)grid+=buildCard(A,showHidden,skipOpened);
      if(grid)html+='<div class="day">'+d+'</div><div class="grid">'+grid+'</div>';
    }
    if(!html)html=empty;
