@@ -1,10 +1,9 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
-title ç ´èŒ§å…¬ä¼—å·æ—¶é—´çº¿
-echo æ­£åœ¨èšåˆä½ è¯»è¿‡çš„å…¬ä¼—å·æ–‡ç« ï¼ˆæŒ‰å‘å¸ƒæ—¶é—´å…¨å±€æŽ’åºï¼‰...
+title ÆÆ¼ë¹«ÖÚºÅÊ±¼äÏß
+echo ÕýÔÚ¾ÛºÏÄã¶Á¹ýµÄ¹«ÖÚºÅÎÄÕÂ£¨°´·¢²¼Ê±¼äÈ«¾ÖÅÅÐò£©...
 D:\apps\Python313\python.exe _pojian_timeline.py --per-account 10 --max-accounts 50
 echo.
-echo ç”Ÿæˆå®Œæ¯•ï¼Œæ‰“å¼€æ—¶é—´çº¿é¡µé¢...
+echo Éú³ÉÍê±Ï£¬´ò¿ªÊ±¼äÏßÒ³Ãæ...
 start "" "_pojian_timeline.html"
 timeout /t 2 >nul
