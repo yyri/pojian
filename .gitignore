@@ -67,3 +67,4 @@ _ui_check.png
 __pycache__/
 pojian_runtime.json
 pojian_hidden.json
+pojian_cred_status.json

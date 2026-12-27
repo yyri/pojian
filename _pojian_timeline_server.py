@@ -91,6 +91,23 @@ def article_dedup_key(x):
         pass
     return None
 
+
+CRED_FILE = os.path.join(HERE, 'pojian_cred_status.json')
+CRED_STATUS = {}
+
+
+def load_cred():
+    global CRED_STATUS
+    if os.path.exists(CRED_FILE):
+        try:
+            CRED_STATUS = json.load(open(CRED_FILE, encoding='utf-8'))
+        except Exception:
+            CRED_STATUS = {}
+
+
+def save_cred():
+    json.dump(CRED_STATUS, open(CRED_FILE, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+
 STATE = {'articles': [], 'accounts': [], 'last_refresh': 0, 'refreshing': False, 'error': ''}
 LOCK = threading.Lock()
 CFG = {'port': 2024, 'interval': 300, 'max_accounts': 60, 'per_account': 12}
@@ -147,6 +164,7 @@ def aggregate():
     for x in src:
         store.setdefault(x.get('biz', ''), []).append(x)
     account_list = []
+    now = time.time()
     for a in accts:
         biz = a['biz']
         name = names.get(biz, biz)
@@ -154,6 +172,11 @@ def aggregate():
             arts, err = tl.getmsg(a, CFG['per_account'])
         except Exception as e:
             arts, err = None, str(e)[:80]
+        ok = err is None
+        prev = CRED_STATUS.get(biz, {})
+        CRED_STATUS[biz] = {'name': name, 'last_check': now,
+                            'last_ok': now if ok else prev.get('last_ok', 0),
+                            'valid': ok, 'error': '' if ok else (err or '无数据')}
         if not err and arts:
             for x in arts:
                 x['account'] = name
@@ -165,6 +188,7 @@ def aggregate():
         if biz in store and store[biz]:
             account_list.append({'biz': biz, 'name': name, 'count': len(store[biz]), 'fresh': fresh})
         time.sleep(1.0)
+    save_cred()
     all_arts = [x for arts in store.values() for x in arts]
     all_arts.sort(key=lambda x: x.get('time', 0), reverse=True)
     account_list.sort(key=lambda x: x['name'])
@@ -265,6 +289,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 <input id="q" placeholder="搜索标题 / 摘要…">
 <button id="rf" onclick="doRefresh()">刷新</button>
 <a href="/settings" style="font-size:14px;color:#07c160;text-decoration:none;padding:7px 10px">设置</a>
+<a href="/credentials" style="font-size:14px;color:#07c160;text-decoration:none;padding:7px 10px">凭证状态</a>
 </div>
 <div class="swrow">
 <label class="sw2"><input type="checkbox" id="swArticle"><span>点开时打开原文</span></label>
@@ -272,6 +297,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 <label class="sw2"><input type="checkbox" id="swSkipOpened"><span>跳过近7天已读</span></label>
 </div>
 </header>
+<div id="credbar" style="display:none;background:#fdecea;color:#c0392b;padding:10px 20px;font-size:13px;border-bottom:1px solid #f5c6cb"></div>
 <main id="list"><div class="empty">加载中…</div></main>
 <script>
 let DATA=[],ACCTS=[];
@@ -355,6 +381,11 @@ async function loadOptions(){try{var r=await fetch('/options');var j=await r.jso
  document.getElementById('swSkipOpened').checked=j.skipOpened!==false;}catch(e){}}
 async function saveOptions(){var body={openArticle:document.getElementById('swArticle').checked,openTimeline:document.getElementById('swTimeline').checked,skipOpened:document.getElementById('swSkipOpened').checked};
  try{await fetch('/options',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}catch(e){}}
+async function loadCredBanner(){try{var r=await fetch('/credstatus');var j=await r.json();
+ var bad=(j.status||[]).filter(function(x){return !x.valid;}).length;
+ var bar=document.getElementById('credbar');
+ if(bad>0){bar.style.display='block';bar.innerHTML='⚠ 有 '+bad+' 个公众号凭证已失效，聚合无法拉取新文章。请打开 pojian 点开这些号的文章刷新凭证。 <a href="/credentials" style="color:#c0392b;font-weight:600">查看凭证状态 →</a>';}
+ else{bar.style.display='none';}}catch(e){}}
 async function load(){
  try{await fetch('/refresh',{method:'POST'});}catch(e){}
  const r=await fetch('/data.json');const j=await r.json();
@@ -365,6 +396,7 @@ async function load(){
  const m=document.getElementById('meta');
  m.textContent='共 '+DATA.length+' 篇 · 数据更新于 '+new Date(j.last_refresh*1000).toLocaleString('zh-CN',{hour12:false})+(j.refreshing?' · 刷新中…':'');
  await loadHidden();
+ await loadCredBanner();
  render();
 }
 async function doRefresh(){
@@ -425,6 +457,44 @@ load();
 </script></body></html>"""
 
 
+CRED_HTML = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>破茧凭证状态</title>
+<style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#f6f7f9;margin:0;color:#1a1a1a}
+header{background:#fff;padding:16px 20px;border-bottom:1px solid #eee;font-size:18px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+header a{font-size:14px;color:#07c160;text-decoration:none;font-weight:400}
+main{max-width:900px;margin:0 auto;padding:20px 16px}
+.note{font-size:13px;color:#888;line-height:1.6;margin-bottom:14px}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+th,td{padding:10px 14px;text-align:left;font-size:13px;border-bottom:1px solid #f0f0f0}
+th{background:#fafafa;color:#666;font-weight:600}
+.ok{color:#07c160;font-weight:600}.bad{color:#c0392b;font-weight:600}
+.err{color:#c0392b;font-size:12px}
+.sum{font-size:14px;margin-bottom:12px}
+</style></head><body>
+<header><span>破茧 · 公众号凭证状态</span><a href="/">← 返回时间线</a></header>
+<main>
+<div class="note">凭证由 pojian 在你点开文章时捕获。聚合服务用凭证定时拉取文章；凭证约几小时过期，失效后需<b>打开 pojian 点开该号文章</b>刷新。下表随聚合自动更新。</div>
+<div class="sum" id="sum"></div>
+<table><thead><tr><th>公众号</th><th>状态</th><th>最后成功更新</th><th>最后检查</th><th>错误</th></tr></thead><tbody id="tb"></tbody></table>
+</main>
+<script>
+function fmt(t){if(!t)return '—';var d=new Date(t*1000);return d.toLocaleString('zh-CN',{hour12:false});}
+function esc(s){return (s||'').replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
+async function load(){
+ var r=await fetch('/credstatus');var j=await r.json();
+ var rows=j.status||[];var bad=rows.filter(function(x){return !x.valid;}).length;
+ document.getElementById('sum').innerHTML='共 '+rows.length+' 个号 · <span class="ok">有效 '+(rows.length-bad)+'</span> · <span class="bad">失效 '+bad+'</span>'+(bad?' · 请打开 pojian 点开失效号的文章刷新凭证':'');
+ var html='';
+ rows.sort(function(a,b){return (a.valid?1:0)-(b.valid?1:0)||(b.last_ok||0)-(a.last_ok||0);});
+ for(var x of rows){
+   html+='<tr><td>'+esc(x.name)+'</td><td>'+(x.valid?'<span class="ok">有效</span>':'<span class="bad">失效</span>')+'</td><td>'+fmt(x.last_ok)+'</td><td>'+fmt(x.last_check)+'</td><td class="err">'+esc(x.error||'')+'</td></tr>';
+ }
+ document.getElementById('tb').innerHTML=html||'<tr><td colspan="5">暂无凭证（打开 pojian 点开文章后捕获）</td></tr>';
+}
+load();setInterval(load,15000);
+</script></body></html>"""
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -472,6 +542,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, json.dumps(read_runtime(), ensure_ascii=False))
         elif p == '/hidden':
             self._send(200, json.dumps({'hidden': sorted(read_hidden())}, ensure_ascii=False))
+        elif p == '/credentials':
+            self._send(200, CRED_HTML, 'text/html; charset=utf-8')
+        elif p == '/credstatus':
+            rows = [dict(v, biz=k) for k, v in CRED_STATUS.items()]
+            self._send(200, json.dumps({'status': rows}, ensure_ascii=False))
         else:
             self._send(404, json.dumps({'error': 'not found'}))
 
@@ -533,6 +608,7 @@ def main():
         except Exception:
             pass
     threading.Thread(target=refresh_loop, daemon=True).start()
+    load_cred()
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(('127.0.0.1', CFG['port']), Handler) as httpd:
         print('破茧时间线服务: http://localhost:%d  (每%d秒刷新)' % (CFG['port'], CFG['interval']), flush=True)
