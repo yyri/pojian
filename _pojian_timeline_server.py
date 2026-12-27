@@ -16,7 +16,7 @@ RUNTIME_FILE = os.path.join(HERE, 'pojian_runtime.json')
 
 
 def read_runtime():
-    opts = {'openArticle': False, 'openTimeline': True}
+    opts = {'openArticle': False, 'openTimeline': True, 'skipOpened': True}
     if os.path.exists(RUNTIME_FILE):
         try:
             opts.update(json.load(open(RUNTIME_FILE, encoding='utf-8')))
@@ -46,6 +46,50 @@ def read_hidden():
 
 def write_hidden(keys):
     json.dump(sorted(keys), open(HIDDEN_FILE, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+
+
+OPENED_FILE = os.path.join(HERE, 'pojian_opened_articles.json')
+OPENED_WINDOW = 7 * 24 * 3600
+
+
+def opened_recent_keys():
+    """近7天打开过的文章去重key集合（与pojian normalize_article_url一致：biz/mid/idx/sn）。"""
+    keys = set()
+    if not os.path.exists(OPENED_FILE):
+        return keys
+    try:
+        data = json.load(open(OPENED_FILE, encoding='utf-8'))
+    except Exception:
+        return keys
+    now = time.time()
+    for k, v in data.items():
+        ts = v.get('opened_at') if isinstance(v, dict) else v
+        epoch = None
+        if isinstance(ts, (int, float)):
+            epoch = float(ts)
+        elif isinstance(ts, str):
+            try:
+                epoch = datetime.datetime.fromisoformat(ts).timestamp()
+            except Exception:
+                epoch = None
+        if epoch is not None and now - epoch < OPENED_WINDOW:
+            keys.add(k)
+    return keys
+
+
+def article_dedup_key(x):
+    """从文章URL算去重key，匹配pojian opened记录。"""
+    try:
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(x.get('url', '')).query)
+        biz = q.get('__biz', [''])[0]
+        mid = q.get('mid', [''])[0]
+        idx = q.get('idx', [''])[0]
+        sn = q.get('sn', [''])[0]
+        if biz and mid and sn:
+            return 'biz=%s&mid=%s&idx=%s&sn=%s' % (biz, mid, idx, sn)
+    except Exception:
+        pass
+    return None
 
 STATE = {'articles': [], 'accounts': [], 'last_refresh': 0, 'refreshing': False, 'error': ''}
 LOCK = threading.Lock()
@@ -197,6 +241,9 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 .skipbtn{flex:none;font-size:11px;color:#999;background:#f0f0f0;border:none;border-radius:4px;padding:2px 9px;cursor:pointer}
 .skipbtn:hover{background:#e0e0e0;color:#333}
 .phidden{opacity:.45}
+.swrow{display:flex;gap:20px;margin-top:10px;flex-wrap:wrap}
+.sw2{display:flex;align-items:center;gap:6px;font-size:13px;color:#444;cursor:pointer;user-select:none}
+.sw2 input{width:15px;height:15px;accent-color:#07c160;cursor:pointer}
 .main a:hover{color:var(--g)}
 .dg{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.4}
 .subs{margin-top:6px;padding-left:10px;border-left:2px solid #e8f7ee}
@@ -216,6 +263,11 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 <button id="rf" onclick="doRefresh()">刷新</button>
 <a href="/settings" style="font-size:14px;color:#07c160;text-decoration:none;padding:7px 10px">设置</a>
 <span class="meta" id="meta"></span>
+</div>
+<div class="swrow">
+<label class="sw2"><input type="checkbox" id="swArticle"><span>点开时打开原文</span></label>
+<label class="sw2"><input type="checkbox" id="swTimeline"><span>点开时打开时间线</span></label>
+<label class="sw2"><input type="checkbox" id="swSkipOpened"><span>跳过近7天已读</span></label>
 </div>
 </header>
 <main id="list"><div class="empty">加载中…</div></main>
@@ -252,7 +304,8 @@ function render(){
  const acc=document.getElementById('acc').value;
  const kind=document.getElementById('kind').value;
  const showHidden=document.getElementById('showHidden').checked;
- let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q))&&(!kind||(kind==='image'?isImg(x):!isImg(x))));
+ const skipOpened=document.getElementById('swSkipOpened').checked;
+ let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q))&&(!kind||(kind==='image'?isImg(x):!isImg(x)))&&(!skipOpened||!x.opened_recent));
  const list=document.getElementById('list');
  const empty='<div class="empty">没有匹配的文章（可能都被跳过了，勾选“显示已跳过”查看）</div>';
  if(!items.length){list.innerHTML=empty;return;}
@@ -294,6 +347,12 @@ async function toggleSkip(btn){
  if(act==='add')HIDDEN.add(key);else HIDDEN.delete(key);
  render();
 }
+async function loadOptions(){try{var r=await fetch('/options');var j=await r.json();
+ document.getElementById('swArticle').checked=!!j.openArticle;
+ document.getElementById('swTimeline').checked=!!j.openTimeline;
+ document.getElementById('swSkipOpened').checked=j.skipOpened!==false;}catch(e){}}
+async function saveOptions(){var body={openArticle:document.getElementById('swArticle').checked,openTimeline:document.getElementById('swTimeline').checked,skipOpened:document.getElementById('swSkipOpened').checked};
+ try{await fetch('/options',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}catch(e){}}
 async function load(){
  try{await fetch('/refresh',{method:'POST'});}catch(e){}
  const r=await fetch('/data.json');const j=await r.json();
@@ -315,7 +374,10 @@ document.getElementById('q').addEventListener('input',render);
 document.getElementById('acc').addEventListener('change',render);
 document.getElementById('kind').addEventListener('change',render);
 document.getElementById('showHidden').addEventListener('change',render);
-load();setInterval(load,10000);
+document.getElementById('swArticle').addEventListener('change',saveOptions);
+document.getElementById('swTimeline').addEventListener('change',saveOptions);
+document.getElementById('swSkipOpened').addEventListener('change',function(){saveOptions();render();});
+load();loadOptions();setInterval(load,10000);
 </script></body></html>"""
 
 
@@ -388,8 +450,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if p == '/' or p == '/index.html':
             self._send(200, UI, 'text/html; charset=utf-8')
         elif p == '/data.json':
+            opened = opened_recent_keys()
             with LOCK:
-                payload = {'articles': STATE['articles'], 'accounts': STATE['accounts'],
+                arts = []
+                for x in STATE['articles']:
+                    y = dict(x)
+                    k = article_dedup_key(x)
+                    y['opened_recent'] = bool(k and k in opened)
+                    arts.append(y)
+                payload = {'articles': arts, 'accounts': STATE['accounts'],
                            'last_refresh': STATE['last_refresh'], 'refreshing': STATE['refreshing'],
                            'error': STATE['error']}
             self._send(200, json.dumps(payload, ensure_ascii=False))
@@ -414,7 +483,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 n = int(self.headers.get('Content-Length', 0))
                 body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
-                cur = write_runtime({k: bool(body[k]) for k in ('openArticle', 'openTimeline') if k in body})
+                cur = write_runtime({k: bool(body[k]) for k in ('openArticle', 'openTimeline', 'skipOpened') if k in body})
                 self._send(200, json.dumps(cur, ensure_ascii=False))
             except Exception as e:
                 self._send(400, json.dumps({'error': str(e)}))
