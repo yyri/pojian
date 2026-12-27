@@ -101,19 +101,31 @@ def aggregate():
 
 
 def refresh_loop():
+    # 后台自动聚合：每3秒检查凭证日志是否有新捕获，有变化或到间隔即聚合（aggregate内部60s防抖）
+    last_mtime = -1.0
     while True:
-        with LOCK:
-            STATE['refreshing'] = True
         try:
-            n = aggregate()
-            print('[refresh] %d 篇文章, %d 个号' % (n, len(STATE['accounts'])), flush=True)
-        except Exception as e:
-            with LOCK:
-                STATE['error'] = str(e)[:120]
-            print('[refresh] 异常:', e, flush=True)
-        with LOCK:
-            STATE['refreshing'] = False
-        time.sleep(CFG['interval'])
+            mtime = os.path.getmtime(PROBE) if os.path.exists(PROBE) else 0
+            changed = mtime != last_mtime
+            due = (time.time() - LAST_AGGREGATE) >= CFG['interval']
+            if changed or due:
+                with LOCK:
+                    STATE['refreshing'] = True
+                before = LAST_AGGREGATE
+                try:
+                    n = aggregate()
+                    if LAST_AGGREGATE != before:
+                        last_mtime = mtime
+                        print('[refresh] %d 篇文章, %d 个号' % (n, len(STATE['accounts'])), flush=True)
+                except Exception as e:
+                    with LOCK:
+                        STATE['error'] = str(e)[:120]
+                    print('[refresh] 异常:', e, flush=True)
+                with LOCK:
+                    STATE['refreshing'] = False
+        except Exception:
+            pass
+        time.sleep(3)
 
 
 UI = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
