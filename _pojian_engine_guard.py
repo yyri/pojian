@@ -3,13 +3,14 @@
 发现 handleFinder/handleFinderLive 被腾讯配置推送翻回 true 时自动改回 false，
 保证视频号始终走网页版（可注入下载按钮）。无窗口后台运行，随登录自启。
 """
-import glob, json, os, time, datetime, shutil
+import glob, json, os, time, datetime, shutil, socket
 
 BASE = os.path.join(os.environ['APPDATA'], 'Tencent', 'xwechat', 'radium', 'users')
 PATTERN = os.path.join(BASE, '*', 'xworker', 'liteapp', 'local', 'packages', '*', 'engineConfig', '*', 'dist', 'engineConfig.json')
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, 'pojian_engine_guard.log')
 INTERVAL = 30
+LOCK_PORT = 2025  # 单实例锁：占用此端口表示守护已在运行
 
 
 def log(msg):
@@ -51,6 +52,13 @@ def scan_and_fix():
 
 
 def main():
+    # 单实例锁：绑定锁端口，已被占用说明守护已在运行，直接退出
+    lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        lock.bind(('127.0.0.1', LOCK_PORT))
+        lock.listen(1)
+    except OSError:
+        return
     log('守护启动，每 %d 秒扫描一次' % INTERVAL)
     while True:
         try:

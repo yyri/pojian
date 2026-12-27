@@ -19,6 +19,7 @@ import (
 	"wx_channel/internal/api"
 	"wx_channel/internal/assets"
 	"wx_channel/internal/buildtags"
+	"wx_channel/internal/companion"
 	"wx_channel/internal/config"
 	"wx_channel/internal/database"
 	"wx_channel/internal/events"
@@ -47,6 +48,9 @@ func Start(cfg *config.Config) error {
 		fmt.Printf("编译时间 %v\n", BuildTime)
 	}
 	fmt.Printf("破茧而出，跳出微信的封闭生态\n\n")
+
+	// 拉起伴生服务（公众号时间线 + engineConfig 守护），已在运行则跳过
+	companion.Start(cfg.Logger())
 
 	proxy_enabled := cfg.GetBool("proxy.enabled")
 	if proxy_enabled {
