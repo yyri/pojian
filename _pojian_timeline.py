@@ -48,16 +48,18 @@ def getmsg(a, count=10):
         ext = it.get('app_msg_ext_info', {})
         if not ext.get('title'):
             continue
-        arts.append({'title': ext.get('title', ''), 'digest': ext.get('digest', ''),
+        push_id = comm.get('id', 0)
+        main_title = ext.get('title', '')
+        arts.append({'title': main_title, 'digest': ext.get('digest', ''),
                      'url': ext.get('content_url', '').replace('&amp;', '&'),
                      'cover': ext.get('cover', ''), 'time': comm.get('datetime', 0),
-                     'biz': a['biz']})
+                     'biz': a['biz'], 'role': 'main', 'push_id': push_id, 'main_title': main_title})
         for sub in ext.get('multi_app_msg_item_list', []):
             if sub.get('title'):
                 arts.append({'title': sub.get('title', ''), 'digest': sub.get('digest', ''),
                              'url': sub.get('content_url', '').replace('&amp;', '&'),
                              'cover': sub.get('cover', ''), 'time': comm.get('datetime', 0),
-                             'biz': a['biz']})
+                             'biz': a['biz'], 'role': 'sub', 'push_id': push_id, 'main_title': main_title})
     return arts, None
 
 def main():

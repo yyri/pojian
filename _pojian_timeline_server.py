@@ -125,15 +125,23 @@ input{flex:1;min-width:160px}
 button{padding:7px 16px;border:none;border-radius:8px;background:var(--g);color:#fff;font-size:14px;cursor:pointer}
 button:disabled{opacity:.5}
 .meta{font-size:12px;color:var(--sub);margin-left:auto}
-main{max-width:860px;margin:0 auto;padding:18px 16px 60px}
-.day{font-size:13px;color:var(--sub);font-weight:600;margin:22px 0 8px;padding-left:4px}
-.item{background:var(--card);border-radius:12px;padding:13px 16px;margin-bottom:9px;box-shadow:0 1px 3px rgba(0,0,0,.05);display:flex;gap:12px;align-items:baseline}
-.item .t{font-size:12px;color:var(--sub);white-space:nowrap;min-width:46px}
-.item .body{flex:1}
-.item a{color:var(--tx);text-decoration:none;font-size:15px;line-height:1.5}
-.item a:hover{color:var(--g)}
-.item .acc{display:inline-block;font-size:11px;color:var(--g);background:#e8f7ee;border-radius:5px;padding:1px 7px;margin-right:8px;vertical-align:middle}
-.item .dg{font-size:12px;color:var(--sub);margin-top:4px;line-height:1.4}
+main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
+.day{font-size:14px;color:var(--tx);font-weight:600;margin:24px 0 10px;padding-left:4px;border-left:3px solid var(--g);padding-left:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px;align-items:start}
+.card{background:var(--card);border-radius:12px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.aname{font-size:14px;font-weight:600;color:var(--g);margin-bottom:6px;display:flex;justify-content:space-between;align-items:baseline}
+.aname .cnt{color:#bbb;font-weight:400;font-size:12px}
+.push{padding:9px 0;border-top:1px solid #f0f0f0}
+.push:first-of-type{border-top:none}
+.pt{font-size:11px;color:#bbb;margin-right:6px}
+.main a{font-size:14.5px;color:var(--tx);text-decoration:none;line-height:1.45;font-weight:500}
+.main a:hover{color:var(--g)}
+.dg{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.4}
+.subs{margin-top:6px;padding-left:10px;border-left:2px solid #e8f7ee}
+.sub{margin-top:5px}
+.sub a{font-size:12.5px;color:#666;text-decoration:none;line-height:1.4}
+.sub a:hover{color:var(--g)}
+.sub .pt{font-size:10.5px}
 .empty{text-align:center;color:var(--sub);padding:60px 0}
 </style></head><body>
 <header>
@@ -152,20 +160,43 @@ const biz=new URLSearchParams(location.search).get('biz')||'';
 function fmt(t){const d=new Date(t*1000);const p=n=>String(n).padStart(2,'0');return p(d.getHours())+':'+p(d.getMinutes());}
 function day(t){const d=new Date(t*1000);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function link(x){return x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title);}
 function render(){
  const q=document.getElementById('q').value.trim().toLowerCase();
  const acc=document.getElementById('acc').value;
  let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q)));
  const list=document.getElementById('list');
  if(!items.length){list.innerHTML='<div class="empty">没有匹配的文章</div>';return;}
- let html='',lastDay='';
+ const days={};
  for(const x of items){
    const d=day(x.time);
-   if(d!==lastDay){html+='<div class="day">'+d+'</div>';lastDay=d;}
-   const link=x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title);
-   html+='<div class="item"><span class="t">'+fmt(x.time)+'</span><div class="body">'
-     +'<span class="acc">'+esc(x.account)+'</span>'+link
-     +(x.digest?'<div class="dg">'+esc(x.digest.slice(0,80))+'</div>':'')+'</div></div>';
+   const D=days[d]||(days[d]={});
+   const A=D[x.biz]||(D[x.biz]={name:x.account,latest:0,pushes:{}});
+   A.latest=Math.max(A.latest,x.time);
+   const pid=x.push_id||('t'+x.title);
+   const P=A.pushes[pid]||(A.pushes[pid]={main:null,subs:[],time:x.time});
+   P.time=Math.max(P.time,x.time);
+   if(x.role==='sub')P.subs.push(x);else P.main=x;
+ }
+ let html='';
+ for(const d of Object.keys(days).sort().reverse()){
+   html+='<div class="day">'+d+'</div><div class="grid">';
+   const accs=Object.values(days[d]).sort((a,b)=>b.latest-a.latest);
+   for(const A of accs){
+     const pushes=Object.values(A.pushes).sort((a,b)=>b.time-a.time);
+     let inner='';
+     for(const P of pushes){
+       inner+='<div class="push">';
+       if(P.main){inner+='<div class="main"><span class="pt">'+fmt(P.main.time)+'</span>'+link(P.main)+'</div>'
+         +(P.main.digest?'<div class="dg">'+esc(P.main.digest.slice(0,60))+'</div>':'');}
+       if(P.subs.length){inner+='<div class="subs">';
+         for(const s of P.subs)inner+='<div class="sub"><span class="pt">'+fmt(s.time)+'</span>'+link(s)+'</div>';
+         inner+='</div>';}
+       inner+='</div>';
+     }
+     html+='<div class="card"><div class="aname"><span>'+esc(A.name)+'</span><span class="cnt">'+pushes.length+' 条</span></div>'+inner+'</div>';
+   }
+   html+='</div>';
  }
  list.innerHTML=html;
 }
@@ -240,8 +271,15 @@ def main():
     if os.path.exists(DATA_FILE):
         try:
             arts = json.load(open(DATA_FILE, encoding='utf-8'))
+            acc_map = {}
+            for x in arts:
+                b = x.get('biz', '')
+                if b not in acc_map:
+                    acc_map[b] = {'biz': b, 'name': x.get('account', b), 'count': 0, 'fresh': False}
+                acc_map[b]['count'] += 1
             with LOCK:
                 STATE['articles'] = arts
+                STATE['accounts'] = sorted(acc_map.values(), key=lambda a: a['name'])
                 STATE['last_refresh'] = os.path.getmtime(DATA_FILE)
         except Exception:
             pass
