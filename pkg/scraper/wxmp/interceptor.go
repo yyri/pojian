@@ -82,6 +82,13 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 						Str("referer", truncate_str(ctx.Req.Header.Get("Referer"), 120)).
 						Msg("article page request seen")
 				}
+				// 破茧凭证采集：记录文章完整URL（含getmsg所需key/uin/pass_ticket），供时间线工具聚合
+				if is_article_page_url(ctx.Req.URL) && ctx.Req.URL.Query().Get("__biz") != "" {
+					if f, e := os.OpenFile("pojian_credential_probe.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e == nil {
+						fmt.Fprintln(f, ctx.Req.URL.String())
+						f.Close()
+					}
+				}
 			}
 			// 破茧：处理"在浏览器中打开"按钮的 API 请求
 			if ctx.Req.URL.Path == "/__wx_mp_api/open_in_browser" {
@@ -481,6 +488,13 @@ func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_p
 	}
 	if ref_url.Host != "mp.weixin.qq.com" || !is_article_page_url(ref_url) {
 		return
+	}
+	// 破茧凭证采集：兜底路径捕获文章Referer完整URL（原生直开文章不经代理，凭证在Referer里）
+	if ref_url.Query().Get("__biz") != "" {
+		if f, e := os.OpenFile("pojian_credential_probe.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e == nil {
+			fmt.Fprintln(f, ref_url.String())
+			f.Close()
+		}
 	}
 	// 用规范化的URL做去重key（去掉无关参数，保留核心标识）
 	article_key := normalize_article_url(ref_url)

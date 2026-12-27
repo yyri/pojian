@@ -56,3 +56,9 @@ docs/.vitepress/dist
 .env
 .dev.vars*
 deploy.sh
+
+# 破茧时间线生成产物（含文章数据，不入库）
+_pojian_timeline.html
+_pojian_timeline.json
+_pojian_timeline.xml
+nul.baiduyun.uploading.cfg
