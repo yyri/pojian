@@ -203,14 +203,13 @@ def aggregate():
 
 
 def refresh_loop():
-    # 后台自动聚合：每3秒检查凭证日志是否有新捕获，有变化或到间隔即聚合（aggregate内部60s防抖）
+    # 仅在点击文章（凭证日志变化）时聚合，不做持续定时更新（用户要求）
     last_mtime = -1.0
     while True:
         try:
             mtime = os.path.getmtime(PROBE) if os.path.exists(PROBE) else 0
             changed = mtime != last_mtime
-            due = (time.time() - LAST_AGGREGATE) >= CFG['interval']
-            if changed or due:
+            if changed:
                 with LOCK:
                     STATE['refreshing'] = True
                 before = LAST_AGGREGATE
@@ -218,7 +217,7 @@ def refresh_loop():
                     n = aggregate()
                     if LAST_AGGREGATE != before:
                         last_mtime = mtime
-                        print('[refresh] %d 篇文章, %d 个号' % (n, len(STATE['accounts'])), flush=True)
+                        print('[refresh] 点击触发 %d 篇文章, %d 个号' % (n, len(STATE['accounts'])), flush=True)
                 except Exception as e:
                     with LOCK:
                         STATE['error'] = str(e)[:120]
