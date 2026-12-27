@@ -213,7 +213,8 @@ UI = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 :root{--g:#07c160;--bg:#f6f7f9;--card:#fff;--tx:#1a1a1a;--sub:#888}
 *{box-sizing:border-box}body{margin:0;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--tx)}
 header{position:sticky;top:0;background:var(--card);border-bottom:1px solid #eee;padding:14px 20px;z-index:10;box-shadow:0 1px 4px rgba(0,0,0,.04)}
-h1{font-size:18px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+h1{font-size:18px;margin:0;display:flex;align-items:center;gap:8px}
+.toprow{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;flex-wrap:wrap}
 h1 .dot{width:10px;height:10px;border-radius:50%;background:var(--g)}
 .ctrl{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 select,input{padding:7px 12px;border:1px solid #ddd;border-radius:8px;font-size:14px;background:#fff}
@@ -236,14 +237,16 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 .imgtag{display:inline-block;font-size:10.5px;color:#fff;background:#fa9d3b;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
 .origtag{display:inline-block;font-size:10.5px;color:#fff;background:#07c160;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
 .reposttag{display:inline-block;font-size:10.5px;color:#fff;background:#9aa0a6;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
+.skiptag{display:inline-block;font-size:10.5px;color:#fff;background:#c0392b;border-radius:4px;padding:0 5px;margin-right:5px;vertical-align:middle}
 .main{display:flex;align-items:baseline;gap:6px}
 .mtitle{flex:1}
 .skipbtn{flex:none;font-size:11px;color:#999;background:#f0f0f0;border:none;border-radius:4px;padding:2px 9px;cursor:pointer}
 .skipbtn:hover{background:#e0e0e0;color:#333}
 .phidden{opacity:.45}
-.swrow{display:flex;gap:20px;margin-top:10px;flex-wrap:wrap}
-.sw2{display:flex;align-items:center;gap:6px;font-size:13px;color:#444;cursor:pointer;user-select:none}
-.sw2 input{width:15px;height:15px;accent-color:#07c160;cursor:pointer}
+.swrow{display:flex;gap:28px;margin-top:10px;flex-wrap:wrap}
+.sw2{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#444;cursor:pointer;user-select:none;flex:0 0 auto}
+.sw2 input{width:15px;height:15px;min-width:0;accent-color:#07c160;cursor:pointer;flex:0 0 auto;margin:0;padding:0}
+.sw2 span{flex:0 0 auto}
 .main a:hover{color:var(--g)}
 .dg{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.4}
 .subs{margin-top:6px;padding-left:10px;border-left:2px solid #e8f7ee}
@@ -254,7 +257,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 .empty{text-align:center;color:var(--sub);padding:60px 0}
 </style></head><body>
 <header>
-<h1><span class="dot"></span>破茧公众号时间线</h1>
+<div class="toprow"><h1><span class="dot"></span>破茧公众号时间线</h1><span class="meta" id="meta"></span></div>
 <div class="ctrl">
 <select id="acc"><option value="">全部公众号</option></select>
 <select id="kind"><option value="">全部类型</option><option value="article">普通文章</option><option value="image">贴图</option></select>
@@ -262,7 +265,6 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 <input id="q" placeholder="搜索标题 / 摘要…">
 <button id="rf" onclick="doRefresh()">刷新</button>
 <a href="/settings" style="font-size:14px;color:#07c160;text-decoration:none;padding:7px 10px">设置</a>
-<span class="meta" id="meta"></span>
 </div>
 <div class="swrow">
 <label class="sw2"><input type="checkbox" id="swArticle"><span>点开时打开原文</span></label>
@@ -289,7 +291,7 @@ function buildCard(A,showHidden){
    if(hid&&!showHidden)continue;
    shown++;
    inner+='<div class="push'+(hid?' phidden':'')+'">';
-   if(P.main){inner+='<div class="main"><span class="pt">'+fmt(P.main.time)+'</span><span class="mtitle">'+link(P.main)+'</span><button class="skipbtn" data-key="'+esc(key)+'" onclick="toggleSkip(this)">'+(hid?'恢复':'跳过')+'</button></div>'
+   if(P.main){inner+='<div class="main"><span class="pt">'+fmt(P.main.time)+'</span><span class="mtitle">'+(hid?'<span class="skiptag">已跳过</span>':'')+link(P.main)+'</span><button class="skipbtn" data-key="'+esc(key)+'" onclick="toggleSkip(this)">'+(hid?'恢复':'跳过')+'</button></div>'
      +(P.main.digest?'<div class="dg">'+esc(P.main.digest.slice(0,60))+'</div>':'');}
    if(P.subs.length){inner+='<div class="subs">';
      for(const s of P.subs)inner+='<div class="sub"><span class="pt">'+fmt(s.time)+'</span>'+link(s)+'</div>';
@@ -361,7 +363,7 @@ async function load(){
  sel.innerHTML='<option value="">全部公众号 ('+ACCTS.length+')</option>'+ACCTS.map(a=>'<option value="'+a.biz+'">'+esc(a.name)+' ('+a.count+')</option>').join('');
  sel.value=biz||cur;
  const m=document.getElementById('meta');
- m.textContent=DATA.length+' 篇 · 更新于 '+new Date(j.last_refresh*1000).toLocaleTimeString()+(j.refreshing?' · 刷新中…':'');
+ m.textContent='共 '+DATA.length+' 篇 · 数据更新于 '+new Date(j.last_refresh*1000).toLocaleString('zh-CN',{hour12:false})+(j.refreshing?' · 刷新中…':'');
  await loadHidden();
  render();
 }
