@@ -1,0 +1,247 @@
+# -*- coding: utf-8 -*-
+"""破茧公众号时间线本地服务。
+- 读取破茧捕获的凭证(pojian_credential_probe.log)，逐号调 getmsg 聚合文章
+- 后台定时刷新；提供美观 UI（全局时间倒序、账号筛选、搜索、点击阅读）
+- 破茧点开文章时可打开 http://localhost:2024/?biz=<biz> 聚焦该号
+用法: python _pojian_timeline_server.py [--port 2024] [--interval 1800] [--max-accounts 60]
+"""
+import http.server, socketserver, threading, json, os, time, datetime, argparse, urllib.parse, urllib.request, traceback
+import _pojian_timeline as tl
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROBE = os.path.join(HERE, 'pojian_credential_probe.log')
+NAMES_FILE = os.path.join(HERE, '_pojian_account_names.json')
+DATA_FILE = os.path.join(HERE, '_pojian_timeline.json')
+
+STATE = {'articles': [], 'accounts': [], 'last_refresh': 0, 'refreshing': False, 'error': ''}
+LOCK = threading.Lock()
+CFG = {'port': 2024, 'interval': 1800, 'max_accounts': 60, 'per_account': 12}
+
+
+def load_names():
+    if os.path.exists(NAMES_FILE):
+        try:
+            return json.load(open(NAMES_FILE, encoding='utf-8'))
+        except Exception:
+            return {}
+    return {}
+
+
+def resolve_names(accts):
+    """对未知昵称的号调 profile_ext?action=home&f=json 取 bizinfo.nickname，缓存。"""
+    names = load_names()
+    changed = False
+    for a in accts:
+        biz = a['biz']
+        if names.get(biz):
+            continue
+        try:
+            p = {'action': 'home', '__biz': biz, 'scene': '124', 'uin': a.get('uin', ''),
+                 'key': a['key'], 'pass_ticket': a.get('pass_ticket', ''),
+                 'devicetype': 'UnifiedPCWindows', 'version': 'f2541022', 'lang': 'zh_CN', 'f': 'json'}
+            req = urllib.request.Request('https://mp.weixin.qq.com/mp/profile_ext?' + urllib.parse.urlencode(p),
+                                         headers={'User-Agent': tl.UA})
+            d = json.load(urllib.request.urlopen(req, timeout=20))
+            nick = (d.get('bizinfo') or {}).get('nickname', '')
+            if nick:
+                names[biz] = nick
+                changed = True
+            time.sleep(0.8)
+        except Exception:
+            pass
+    if changed:
+        json.dump(names, open(NAMES_FILE, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    return names
+
+
+def aggregate():
+    accts = tl.extract_accounts(PROBE) if os.path.exists(PROBE) else []
+    accts = accts[:CFG['max_accounts']]
+    names = resolve_names(accts)
+    all_arts, account_list = [], []
+    for a in accts:
+        biz = a['biz']
+        name = names.get(biz, biz)
+        try:
+            arts, err = tl.getmsg(a, CFG['per_account'])
+        except Exception as e:
+            arts, err = None, str(e)[:80]
+        if err:
+            continue
+        for x in arts:
+            x['account'] = name
+            x['biz'] = biz
+        all_arts.extend(arts)
+        account_list.append({'biz': biz, 'name': name, 'count': len(arts)})
+        time.sleep(1.0)
+    all_arts.sort(key=lambda x: x.get('time', 0), reverse=True)
+    account_list.sort(key=lambda x: x['name'])
+    with LOCK:
+        STATE['articles'] = all_arts
+        STATE['accounts'] = account_list
+        STATE['last_refresh'] = time.time()
+        STATE['error'] = ''
+    json.dump(all_arts, open(DATA_FILE, 'w', encoding='utf-8'), ensure_ascii=False)
+    return len(all_arts)
+
+
+def refresh_loop():
+    while True:
+        with LOCK:
+            STATE['refreshing'] = True
+        try:
+            n = aggregate()
+            print('[refresh] %d 篇文章, %d 个号' % (n, len(STATE['accounts'])), flush=True)
+        except Exception as e:
+            with LOCK:
+                STATE['error'] = str(e)[:120]
+            print('[refresh] 异常:', e, flush=True)
+        with LOCK:
+            STATE['refreshing'] = False
+        time.sleep(CFG['interval'])
+
+
+UI = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>破茧公众号时间线</title>
+<style>
+:root{--g:#07c160;--bg:#f6f7f9;--card:#fff;--tx:#1a1a1a;--sub:#888}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--tx)}
+header{position:sticky;top:0;background:var(--card);border-bottom:1px solid #eee;padding:14px 20px;z-index:10;box-shadow:0 1px 4px rgba(0,0,0,.04)}
+h1{font-size:18px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+h1 .dot{width:10px;height:10px;border-radius:50%;background:var(--g)}
+.ctrl{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+select,input{padding:7px 12px;border:1px solid #ddd;border-radius:8px;font-size:14px;background:#fff}
+input{flex:1;min-width:160px}
+button{padding:7px 16px;border:none;border-radius:8px;background:var(--g);color:#fff;font-size:14px;cursor:pointer}
+button:disabled{opacity:.5}
+.meta{font-size:12px;color:var(--sub);margin-left:auto}
+main{max-width:860px;margin:0 auto;padding:18px 16px 60px}
+.day{font-size:13px;color:var(--sub);font-weight:600;margin:22px 0 8px;padding-left:4px}
+.item{background:var(--card);border-radius:12px;padding:13px 16px;margin-bottom:9px;box-shadow:0 1px 3px rgba(0,0,0,.05);display:flex;gap:12px;align-items:baseline}
+.item .t{font-size:12px;color:var(--sub);white-space:nowrap;min-width:46px}
+.item .body{flex:1}
+.item a{color:var(--tx);text-decoration:none;font-size:15px;line-height:1.5}
+.item a:hover{color:var(--g)}
+.item .acc{display:inline-block;font-size:11px;color:var(--g);background:#e8f7ee;border-radius:5px;padding:1px 7px;margin-right:8px;vertical-align:middle}
+.item .dg{font-size:12px;color:var(--sub);margin-top:4px;line-height:1.4}
+.empty{text-align:center;color:var(--sub);padding:60px 0}
+</style></head><body>
+<header>
+<h1><span class="dot"></span>破茧公众号时间线</h1>
+<div class="ctrl">
+<select id="acc"><option value="">全部公众号</option></select>
+<input id="q" placeholder="搜索标题 / 摘要…">
+<button id="rf" onclick="doRefresh()">刷新</button>
+<span class="meta" id="meta"></span>
+</div>
+</header>
+<main id="list"><div class="empty">加载中…</div></main>
+<script>
+let DATA=[],ACCTS=[];
+const biz=new URLSearchParams(location.search).get('biz')||'';
+function fmt(t){const d=new Date(t*1000);const p=n=>String(n).padStart(2,'0');return p(d.getHours())+':'+p(d.getMinutes());}
+function day(t){const d=new Date(t*1000);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function render(){
+ const q=document.getElementById('q').value.trim().toLowerCase();
+ const acc=document.getElementById('acc').value;
+ let items=DATA.filter(x=>(!acc||x.biz===acc)&&(!q||(x.title+x.digest+x.account).toLowerCase().includes(q)));
+ const list=document.getElementById('list');
+ if(!items.length){list.innerHTML='<div class="empty">没有匹配的文章</div>';return;}
+ let html='',lastDay='';
+ for(const x of items){
+   const d=day(x.time);
+   if(d!==lastDay){html+='<div class="day">'+d+'</div>';lastDay=d;}
+   const link=x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title);
+   html+='<div class="item"><span class="t">'+fmt(x.time)+'</span><div class="body">'
+     +'<span class="acc">'+esc(x.account)+'</span>'+link
+     +(x.digest?'<div class="dg">'+esc(x.digest.slice(0,80))+'</div>':'')+'</div></div>';
+ }
+ list.innerHTML=html;
+}
+async function load(){
+ const r=await fetch('/data.json');const j=await r.json();
+ DATA=j.articles;ACCTS=j.accounts;
+ const sel=document.getElementById('acc');const cur=sel.value;
+ sel.innerHTML='<option value="">全部公众号 ('+ACCTS.length+')</option>'+ACCTS.map(a=>'<option value="'+a.biz+'">'+esc(a.name)+' ('+a.count+')</option>').join('');
+ sel.value=biz||cur;
+ const m=document.getElementById('meta');
+ m.textContent=DATA.length+' 篇 · 更新于 '+new Date(j.last_refresh*1000).toLocaleTimeString()+(j.refreshing?' · 刷新中…':'');
+ render();
+}
+async function doRefresh(){
+ const b=document.getElementById('rf');b.disabled=true;b.textContent='刷新中…';
+ await fetch('/refresh',{method:'POST'});
+ setTimeout(async()=>{await load();b.disabled=false;b.textContent='刷新';},1500);
+}
+document.getElementById('q').addEventListener('input',render);
+document.getElementById('acc').addEventListener('change',render);
+load();setInterval(load,30000);
+</script></body></html>"""
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype='application/json; charset=utf-8'):
+        data = body.encode('utf-8') if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        p = urllib.parse.urlparse(self.path).path
+        if p == '/' or p == '/index.html':
+            self._send(200, UI, 'text/html; charset=utf-8')
+        elif p == '/data.json':
+            with LOCK:
+                payload = {'articles': STATE['articles'], 'accounts': STATE['accounts'],
+                           'last_refresh': STATE['last_refresh'], 'refreshing': STATE['refreshing'],
+                           'error': STATE['error']}
+            self._send(200, json.dumps(payload, ensure_ascii=False))
+        elif p == '/health':
+            self._send(200, json.dumps({'ok': True, 'articles': len(STATE['articles'])}))
+        else:
+            self._send(404, json.dumps({'error': 'not found'}))
+
+    def do_POST(self):
+        p = urllib.parse.urlparse(self.path).path
+        if p == '/refresh':
+            if not STATE['refreshing']:
+                threading.Thread(target=lambda: aggregate(), daemon=True).start()
+            self._send(200, json.dumps({'ok': True, 'refreshing': True}))
+        else:
+            self._send(404, json.dumps({'error': 'not found'}))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--port', type=int, default=2024)
+    ap.add_argument('--interval', type=int, default=1800)
+    ap.add_argument('--max-accounts', type=int, default=60)
+    ap.add_argument('--per-account', type=int, default=12)
+    args = ap.parse_args()
+    CFG.update(port=args.port, interval=args.interval, max_accounts=args.max_accounts, per_account=args.per_account)
+    # 启动先加载已有缓存，再后台刷新
+    if os.path.exists(DATA_FILE):
+        try:
+            arts = json.load(open(DATA_FILE, encoding='utf-8'))
+            with LOCK:
+                STATE['articles'] = arts
+                STATE['last_refresh'] = os.path.getmtime(DATA_FILE)
+        except Exception:
+            pass
+    threading.Thread(target=refresh_loop, daemon=True).start()
+    socketserver.TCPServer.allow_reuse_address = True
+    with socketserver.TCPServer(('127.0.0.1', CFG['port']), Handler) as httpd:
+        print('破茧时间线服务: http://localhost:%d  (每%d秒刷新)' % (CFG['port'], CFG['interval']), flush=True)
+        httpd.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

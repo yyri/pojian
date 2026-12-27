@@ -103,12 +103,12 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 				if ctx.Req.Method == "GET" && is_article_page_url(ctx.Req.URL) {
 					if settings.CloseWeChatView {
 						// 破茧：文章不在微信内置浏览器打开——直接转系统浏览器并返回自动关闭页
-						handle_article_page_load(ctx, &article_states, opened_articles_path, logger)
+						handle_article_page_load(ctx, &article_states, opened_articles_path, settings.TimelineUrl, settings.CloseWeChatView, logger)
 						return
 					}
 					mark_article_reload(&article_states, normalize_article_url(ctx.Req.URL))
 				}
-				auto_open_article_from_referer(ctx, &article_states, &close_pending, opened_articles_path, settings.CloseWeChatView, logger)
+				auto_open_article_from_referer(ctx, &article_states, &close_pending, opened_articles_path, settings.CloseWeChatView, settings.TimelineUrl, logger)
 			}
 			frontend.MockStaticAsset(ctx.Req.URL.Path, ctx.Req.Header, func(status int, headers map[string]string, body string) {
 				ctx.Mock(status, headers, body)
@@ -377,8 +377,37 @@ func is_article_page_url(u *url.URL) bool {
 
 // handle_article_page_load 破茧：文章页加载请求直接在系统浏览器打开，
 // 并返回一个自动关闭的本地页面，让微信内置浏览器不再展示文章。
-func handle_article_page_load(ctx *echo.Context, states *sync.Map, persist_path string, logger *zerolog.Logger) {
+// timeline_target_url 拼接时间线URL，附 biz 参数聚焦该公众号
+func timeline_target_url(base, biz string) string {
+	if base == "" {
+		return ""
+	}
+	if biz == "" {
+		return base
+	}
+	sep := "?"
+	if strings.Contains(base, "?") {
+		sep = "&"
+	}
+	return base + sep + "biz=" + url.QueryEscape(biz)
+}
+
+func handle_article_page_load(ctx *echo.Context, states *sync.Map, persist_path string, timeline_url string, close_wechat_view bool, logger *zerolog.Logger) {
 	req_url := ctx.Req.URL
+	// 时间线模式：点开文章改为打开时间线（聚焦该号），不走单篇去重
+	if timeline_url != "" {
+		target := timeline_target_url(timeline_url, req_url.Query().Get("__biz"))
+		fmt.Printf("\n破茧 - 打开公众号时间线\n%s\n\n", target)
+		if logger != nil {
+			logger.Info().Str("target", target).Msg("pojian open timeline")
+		}
+		_ = system.OpenURL(target)
+		ctx.Mock(200, map[string]string{
+			"Content-Type":  "text/html; charset=utf-8",
+			"Cache-Control": "no-store",
+		}, build_close_page_html(true, false))
+		return
+	}
 	state := get_article_state(states, normalize_article_url(req_url))
 	should_open, duplicate := state.decide_page_load(time.Now())
 	clean_url := build_clean_article_url(req_url)
@@ -477,7 +506,7 @@ setTimeout(function () { go_back("t2600"); }, 2600);
 }
 // auto_open_article_from_referer 破茧：从代理请求的 Referer 识别文章并自动在系统浏览器打开
 // （兜底路径：当文章 HTML 请求未走代理时仍可通过 Referer 检测）
-func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_pending *sync.Map, persist_path string, close_wechat_view bool, logger *zerolog.Logger) {
+func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_pending *sync.Map, persist_path string, close_wechat_view bool, timeline_url string, logger *zerolog.Logger) {
 	referer := ctx.Req.Header.Get("Referer")
 	if referer == "" {
 		return
@@ -495,6 +524,19 @@ func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_p
 			fmt.Fprintln(f, ref_url.String())
 			f.Close()
 		}
+	}
+	// 时间线模式：点开文章改为打开时间线（聚焦该号），不走单篇去重
+	if timeline_url != "" {
+		target := timeline_target_url(timeline_url, ref_url.Query().Get("__biz"))
+		fmt.Printf("\n破茧 - 打开公众号时间线\n%s\n\n", target)
+		if logger != nil {
+			logger.Info().Str("target", target).Msg("pojian open timeline")
+		}
+		if close_wechat_view {
+			close_foreground_wechat_view(logger)
+		}
+		_ = system.OpenURL(target)
+		return
 	}
 	// 用规范化的URL做去重key（去掉无关参数，保留核心标识）
 	article_key := normalize_article_url(ref_url)
