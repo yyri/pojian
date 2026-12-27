@@ -15,7 +15,9 @@ DATA_FILE = os.path.join(HERE, '_pojian_timeline.json')
 
 STATE = {'articles': [], 'accounts': [], 'last_refresh': 0, 'refreshing': False, 'error': ''}
 LOCK = threading.Lock()
-CFG = {'port': 2024, 'interval': 1800, 'max_accounts': 60, 'per_account': 12}
+CFG = {'port': 2024, 'interval': 300, 'max_accounts': 60, 'per_account': 12}
+LAST_AGGREGATE = 0.0   # 上次实际聚合时间
+MIN_REFRESH = 60       # 聚合防抖：距上次不足60秒则跳过，避免频繁打微信触发风控
 
 
 def load_names():
@@ -55,6 +57,9 @@ def resolve_names(accts):
 
 
 def aggregate():
+    global LAST_AGGREGATE
+    if time.time() - LAST_AGGREGATE < MIN_REFRESH:
+        return len(STATE['articles'])  # 防抖：太频繁则沿用缓存
     accts = tl.extract_accounts(PROBE) if os.path.exists(PROBE) else []
     accts = accts[:CFG['max_accounts']]
     names = resolve_names(accts)
@@ -91,6 +96,7 @@ def aggregate():
         STATE['last_refresh'] = time.time()
         STATE['error'] = ''
     json.dump(all_arts, open(DATA_FILE, 'w', encoding='utf-8'), ensure_ascii=False)
+    LAST_AGGREGATE = time.time()
     return len(all_arts)
 
 
@@ -201,6 +207,7 @@ function render(){
  list.innerHTML=html;
 }
 async function load(){
+ try{await fetch('/refresh',{method:'POST'});}catch(e){}
  const r=await fetch('/data.json');const j=await r.json();
  DATA=j.articles;ACCTS=j.accounts;
  const sel=document.getElementById('acc');const cur=sel.value;
@@ -217,7 +224,7 @@ async function doRefresh(){
 }
 document.getElementById('q').addEventListener('input',render);
 document.getElementById('acc').addEventListener('change',render);
-load();setInterval(load,30000);
+load();setInterval(load,10000);
 </script></body></html>"""
 
 
@@ -262,7 +269,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=2024)
-    ap.add_argument('--interval', type=int, default=1800)
+    ap.add_argument('--interval', type=int, default=300)
     ap.add_argument('--max-accounts', type=int, default=60)
     ap.add_argument('--per-account', type=int, default=12)
     args = ap.parse_args()
