@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -70,13 +71,17 @@ func Start(cfg *config.Config) error {
 	// 版本号用编译日期生成（YYMMDD），与编译时间一致；无 BuildTime 时回退上游版本
 	displayVer := cfg.Version
 	if BuildTime != "" {
-		if t, err := time.Parse("2006-01-02 15:04", BuildTime); err == nil {
+		t, err := time.Parse("2006-01-02 15:04", BuildTime)
+		if err != nil {
+			t, err = time.Parse("2006-01-02T15:04", BuildTime)
+		}
+		if err == nil {
 			displayVer = t.Format("060102")
 		}
 	}
 	fmt.Printf("\n破茧 v%v\n", displayVer)
 	if BuildTime != "" {
-		fmt.Printf("编译时间 %v\n", BuildTime)
+		fmt.Printf("编译时间 %v\n", strings.Replace(BuildTime, "T", " ", 1))
 	}
 	fmt.Printf("破茧而出，跳出微信的封闭生态\n\n")
 
