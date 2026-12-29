@@ -227,3 +227,26 @@ func TestArticleStatesPersistLegacyFormat(t *testing.T) {
 		t.Error("legacy entry timestamp should be parsed")
 	}
 }
+
+func TestCaptureCredentialProbeNewKey(t *testing.T) {
+	t.Chdir(t.TempDir())
+	u1 := "https://mp.weixin.qq.com/s?__biz=NEWBIZ1&mid=1&idx=1&sn=a&key=KEY_ONE&pass_ticket=x"
+	u2 := "https://mp.weixin.qq.com/s?__biz=NEWBIZ1&mid=2&idx=1&sn=b&key=KEY_ONE&pass_ticket=x"
+	u3 := "https://mp.weixin.qq.com/s?__biz=NEWBIZ1&mid=3&idx=1&sn=c&key=KEY_TWO&pass_ticket=x"
+	if !capture_credential_probe(u1, nil) {
+		t.Fatal("first key should be detected as new")
+	}
+	if capture_credential_probe(u2, nil) {
+		t.Error("same key should not be reported as new")
+	}
+	if !capture_credential_probe(u3, nil) {
+		t.Error("changed key should be reported as new")
+	}
+	data, err := os.ReadFile(credential_probe_file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(data)), "\n"); len(lines) != 3 {
+		t.Errorf("probe log should have 3 lines, got %d", len(lines))
+	}
+}

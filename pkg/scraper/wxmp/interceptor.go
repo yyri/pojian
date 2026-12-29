@@ -22,6 +22,71 @@ import (
 
 var csp_nonce_reg = regexp.MustCompile(`'nonce-([^']+)'`)
 
+const credential_probe_file = "pojian_credential_probe.log"
+
+// 破茧凭证采集：biz -> 上次捕获到的 key，用于识别"新 key"（首次或变化时控制台提示）
+var credential_key_state sync.Map
+var credential_key_loaded sync.Once
+
+func load_credential_keys() {
+	credential_key_loaded.Do(func() {
+		data, err := os.ReadFile(credential_probe_file)
+		if err != nil {
+			return
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			u, err := url.Parse(line)
+			if err != nil {
+				continue
+			}
+			q := u.Query()
+			if biz, key := q.Get("__biz"), q.Get("key"); biz != "" && key != "" {
+				credential_key_state.Store(biz, key)
+			}
+		}
+	})
+}
+
+// capture_credential_probe 记录文章完整URL（含getmsg所需key/uin/pass_ticket）到探针日志。
+// 捕获到该公众号的新 key（首次或与上次不同）时在控制台提示；返回是否为新 key。
+func capture_credential_probe(article_url string, logger *zerolog.Logger) bool {
+	u, err := url.Parse(article_url)
+	if err != nil {
+		return false
+	}
+	q := u.Query()
+	biz := q.Get("__biz")
+	if biz == "" {
+		return false
+	}
+	load_credential_keys()
+	if f, e := os.OpenFile(credential_probe_file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e == nil {
+		fmt.Fprintln(f, article_url)
+		f.Close()
+	}
+	key := q.Get("key")
+	if key == "" {
+		return false
+	}
+	if prev, ok := credential_key_state.Load(biz); ok && prev.(string) == key {
+		return false
+	}
+	credential_key_state.Store(biz, key)
+	preview := key
+	if len(preview) > 12 {
+		preview = preview[:12] + "…"
+	}
+	fmt.Printf("\n破茧 - 捕获到新凭证 key（公众号 %s）\nkey=%s\n\n", biz, preview)
+	if logger != nil {
+		logger.Info().Str("component", "pojian-diag").Str("biz", biz).Str("key_prefix", preview).Msg("captured new credential key")
+	}
+	return true
+}
+
 // InterceptorConfig contains the application values needed by the
 // official-account injection rule.
 type InterceptorConfig struct {
@@ -84,10 +149,7 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 				}
 				// 破茧凭证采集：记录文章完整URL（含getmsg所需key/uin/pass_ticket），供时间线工具聚合
 				if is_article_page_url(ctx.Req.URL) && ctx.Req.URL.Query().Get("__biz") != "" {
-					if f, e := os.OpenFile("pojian_credential_probe.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e == nil {
-						fmt.Fprintln(f, ctx.Req.URL.String())
-						f.Close()
-					}
+					capture_credential_probe(ctx.Req.URL.String(), logger)
 				}
 			}
 			// 破茧：处理"在浏览器中打开"按钮的 API 请求
@@ -513,10 +575,7 @@ func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_p
 	}
 	// 破茧凭证采集：兜底路径捕获文章Referer完整URL（原生直开文章不经代理，凭证在Referer里）
 	if ref_url.Query().Get("__biz") != "" {
-		if f, e := os.OpenFile("pojian_credential_probe.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e == nil {
-			fmt.Fprintln(f, ref_url.String())
-			f.Close()
-		}
+		capture_credential_probe(ref_url.String(), logger)
 	}
 	article_key := normalize_article_url(ref_url)
 	should_open, duplicate := true, false
