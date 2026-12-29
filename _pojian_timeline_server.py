@@ -164,9 +164,11 @@ def save_cred():
 STATE = {'articles': [], 'accounts': [], 'last_refresh': 0, 'refreshing': False, 'error': ''}
 LOCK = threading.Lock()
 CFG = {'port': 2024, 'interval': 300, 'max_accounts': 200, 'per_account': 12}
-LAST_AGGREGATE = 0.0   # 上次实际聚合时间
-MIN_REFRESH = 60       # 聚合防抖：距上次不足60秒则跳过，避免频繁打微信触发风控
-AGG_LOCK = threading.Lock()   # 同一时刻只允许一个聚合在跑，防并发重复拉取
+RATE_INTERVAL = 1.5    # 刷新队列两次 getmsg 的间隔（秒）：单 worker 限速，避免一窝蜂被限流
+REFRESH_QUEUE = []     # 待刷新任务 {'biz','acct','sig','prio'}，prio 0=新key优先
+QUEUE_SEEN = set()     # 已入队/处理中的 (biz, sig)，防重复
+QUEUE_CV = threading.Condition()   # 保护 REFRESH_QUEUE / QUEUE_SEEN
+LATEST_ACCTS = {}      # biz -> (sig, acct)：探针最新凭证，用于丢弃已过期的队列任务
 
 
 def load_names():
@@ -205,111 +207,148 @@ def resolve_names(accts):
     return names
 
 
-def aggregate():
-    if not AGG_LOCK.acquire(blocking=False):
-        return len(STATE['articles'])  # 已有聚合进行中
-    try:
-        if time.time() - LAST_AGGREGATE < MIN_REFRESH:
-            return len(STATE['articles'])  # 防抖：太频繁则沿用缓存
-        return _aggregate_once()
-    finally:
-        AGG_LOCK.release()
-
-
 def key_sig(key):
     """凭证 key 指纹（不落盘明文，用于判断该号 key 是否变化）。"""
     return hashlib.sha1((key or '').encode('utf-8')).hexdigest()[:12]
 
 
-def _aggregate_once():
-    global LAST_AGGREGATE
+def enqueue_refresh(force_all=False):
+    """扫描探针凭证生成限速刷新队列：新 key/新号优先(prio 0)，现有有效号随后(prio 1)；
+    key 未变化且上次已判失效(-3)的号跳过，避免无意义请求。返回 (新key数, 其它数)。"""
     accts = tl.extract_accounts(PROBE) if os.path.exists(PROBE) else []
     accts = accts[:CFG['max_accounts']]
-    names = resolve_names(accts)
-    # 合并策略：载入已有缓存（按biz分组），成功的号更新、过期失败的号保留旧文章，避免掉号
-    store = {}
-    src = STATE['articles'] if STATE['articles'] else (json.load(open(DATA_FILE, encoding='utf-8')) if os.path.exists(DATA_FILE) else [])
-    for x in src:
-        store.setdefault(x.get('biz', ''), []).append(x)
-    account_list = []
-    now = time.time()
-    for a in accts:
-        biz = a['biz']
-        name = names.get(biz, biz)
-        sig = key_sig(a.get('key', ''))
-        prev = CRED_STATUS.get(biz, {})
-        # 该号 key 未变化且上次已判定 key 失效(-3)：跳过请求，避免无意义打微信
-        if prev and not prev.get('valid') and prev.get('key_sig') == sig and str(prev.get('error', '')).startswith('ret=-3'):
-            CRED_STATUS[biz] = {'name': name, 'last_check': now,
-                                'last_ok': prev.get('last_ok', 0),
-                                'valid': False, 'error': prev.get('error', ''), 'key_sig': sig}
-            if biz in store and store[biz]:
-                account_list.append({'biz': biz, 'name': name, 'count': len(store[biz]), 'fresh': False})
-            continue
-        try:
-            arts, err = tl.getmsg(a, CFG['per_account'])
-        except Exception as e:
-            arts, err = None, str(e)[:80]
-        ok = err is None
-        CRED_STATUS[biz] = {'name': name, 'last_check': now,
-                            'last_ok': now if ok else prev.get('last_ok', 0),
-                            'valid': ok, 'error': '' if ok else (err or '无数据'),
-                            'key_sig': sig}
-        if not err and arts:
-            for x in arts:
-                x['account'] = name
-                x['biz'] = biz
-            store[biz] = arts
-            fresh = True
-        else:
-            fresh = False  # 凭证过期等：保留该号已有缓存
-        if biz in store and store[biz]:
-            account_list.append({'biz': biz, 'name': name, 'count': len(store[biz]), 'fresh': fresh})
-        time.sleep(1.0)
-    save_cred()
-    all_arts = [x for arts in store.values() for x in arts]
-    all_arts.sort(key=lambda x: x.get('time', 0), reverse=True)
-    account_list.sort(key=lambda x: x['name'])
+    added_new = added_old = 0
+    with QUEUE_CV:
+        for a in accts:
+            biz = a['biz']
+            sig = key_sig(a.get('key', ''))
+            LATEST_ACCTS[biz] = (sig, a)
+            prev = CRED_STATUS.get(biz, {})
+            is_new_key = (not prev) or (prev.get('key_sig') != sig)
+            if prev and not is_new_key and not prev.get('valid') and str(prev.get('error', '')).startswith('ret=-3'):
+                continue  # key 未变且已失效：跳过
+            if (biz, sig) in QUEUE_SEEN:
+                continue
+            prio = 0 if (is_new_key or force_all) else 1
+            REFRESH_QUEUE.append({'biz': biz, 'acct': a, 'sig': sig, 'prio': prio})
+            QUEUE_SEEN.add((biz, sig))
+            if prio == 0:
+                added_new += 1
+            else:
+                added_old += 1
+        REFRESH_QUEUE.sort(key=lambda t: t['prio'])
+        if REFRESH_QUEUE:
+            QUEUE_CV.notify_all()
+    return added_new, added_old
+
+
+def apply_articles(biz, name, arts):
+    """把某号最新文章合并进 STATE/DATA_FILE（保留其它号）。"""
     with LOCK:
-        STATE['articles'] = all_arts
-        STATE['accounts'] = account_list
+        others = [x for x in STATE['articles'] if x.get('biz') != biz]
+        merged = others + arts
+        merged.sort(key=lambda x: x.get('time', 0), reverse=True)
+        STATE['articles'] = merged
+        acc = next((v for v in STATE['accounts'] if v['biz'] == biz), None)
+        if acc is None:
+            STATE['accounts'].append({'biz': biz, 'name': name, 'count': len(arts), 'fresh': True})
+            STATE['accounts'].sort(key=lambda v: v['name'])
+        else:
+            acc['name'] = name
+            acc['count'] = len(arts)
+            acc['fresh'] = True
         STATE['last_refresh'] = time.time()
         STATE['error'] = ''
-    json.dump(all_arts, open(DATA_FILE, 'w', encoding='utf-8'), ensure_ascii=False)
-    LAST_AGGREGATE = time.time()
-    return len(all_arts)
+        snapshot = STATE['articles']
+    tmp = DATA_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(snapshot, f, ensure_ascii=False)
+    os.replace(tmp, DATA_FILE)
+
+
+def process_refresh_task(task):
+    a = task['acct']
+    biz = task['biz']
+    sig = task['sig']
+    cur = LATEST_ACCTS.get(biz)
+    if cur and cur[0] != sig:
+        return 0  # 该号已有更新的 key 入队，丢弃旧任务
+    prev = CRED_STATUS.get(biz, {})
+    names = load_names()
+    name = names.get(biz, '')
+    if not name:
+        try:
+            name = resolve_names([a]).get(biz, '')
+        except Exception:
+            name = ''
+    if not name:
+        name = prev.get('name') or biz
+    try:
+        arts, err = tl.getmsg(a, CFG['per_account'])
+    except Exception as e:
+        arts, err = None, str(e)[:80]
+    now = time.time()
+    ok = err is None
+    CRED_STATUS[biz] = {'name': name, 'last_check': now,
+                        'last_ok': now if ok else prev.get('last_ok', 0),
+                        'valid': ok, 'error': '' if ok else (err or '无数据'),
+                        'key_sig': sig}
+    save_cred()
+    if ok and arts:
+        for x in arts:
+            x['account'] = name
+            x['biz'] = biz
+        apply_articles(biz, name, arts)
+        return len(arts)
+    return 0
+
+
+def refresh_worker():
+    """单 worker 顺序处理刷新队列，每次 getmsg 间隔 RATE_INTERVAL 秒；新 key 任务优先。"""
+    while True:
+        with QUEUE_CV:
+            while not REFRESH_QUEUE:
+                with LOCK:
+                    STATE['refreshing'] = False
+                QUEUE_CV.wait(timeout=5)
+            task = REFRESH_QUEUE.pop(0)
+            with LOCK:
+                STATE['refreshing'] = True
+        try:
+            n = process_refresh_task(task)
+            print('[refresh] %s -> %s' % (task['biz'][:16], ('%d 篇' % n) if n else '失败/无更新'), flush=True)
+        except Exception as e:
+            with LOCK:
+                STATE['error'] = str(e)[:120]
+            print('[refresh] 异常:', e, flush=True)
+        finally:
+            with QUEUE_CV:
+                QUEUE_SEEN.discard((task['biz'], task['sig']))
+        time.sleep(RATE_INTERVAL)
 
 
 def refresh_loop():
-    # 仅在点击文章（凭证日志变化）时聚合，不做持续定时更新（用户要求）
+    """监听探针日志变化 → 入队刷新（由 refresh_worker 限速处理，新 key 优先，不做全量并发）。"""
     try:
         pm = os.path.getmtime(PROBE) if os.path.exists(PROBE) else 0
         dm = os.path.getmtime(DATA_FILE) if os.path.exists(DATA_FILE) else 0
-        # 启动不立即全量拉取：仅当凭证日志比上次聚合结果新（停机期间有点击）才补一次
+        # 启动不立即全量拉取：仅当凭证日志比上次聚合结果新（停机期间有点击）才补入队
         last_mtime = pm if pm <= dm else -1.0
     except Exception:
         last_mtime = -1.0
+    if last_mtime == -1.0:
+        enqueue_refresh()
+        last_mtime = os.path.getmtime(PROBE) if os.path.exists(PROBE) else 0
     while True:
         try:
             mtime = os.path.getmtime(PROBE) if os.path.exists(PROBE) else 0
-            changed = mtime != last_mtime
-            if changed:
-                with LOCK:
-                    STATE['refreshing'] = True
-                before = LAST_AGGREGATE
-                try:
-                    n = aggregate()
-                    if LAST_AGGREGATE != before:
-                        last_mtime = mtime
-                        print('[refresh] 点击触发 %d 篇文章, %d 个号' % (n, len(STATE['accounts'])), flush=True)
-                except Exception as e:
-                    with LOCK:
-                        STATE['error'] = str(e)[:120]
-                    print('[refresh] 异常:', e, flush=True)
-                with LOCK:
-                    STATE['refreshing'] = False
-        except Exception:
-            pass
+            if mtime != last_mtime:
+                last_mtime = mtime
+                n_new, n_old = enqueue_refresh()
+                print('[refresh] 探针变化：入队 新key %d 个 / 其它 %d 个' % (n_new, n_old), flush=True)
+        except Exception as e:
+            with LOCK:
+                STATE['error'] = str(e)[:120]
         time.sleep(3)
 
 
@@ -668,17 +707,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
         if p == '/refresh':
-            if not STATE['refreshing']:
-                with LOCK:
-                    STATE['refreshing'] = True
-                def _run():
-                    try:
-                        aggregate()
-                    finally:
-                        with LOCK:
-                            STATE['refreshing'] = False
-                threading.Thread(target=_run, daemon=True).start()
-            self._send(200, json.dumps({'ok': True, 'refreshing': True}))
+            n_new, n_old = enqueue_refresh(force_all=True)
+            self._send(200, json.dumps({'ok': True, 'queued_new': n_new, 'queued': n_old}))
         elif p == '/options':
             try:
                 n = int(self.headers.get('Content-Length', 0))
@@ -744,6 +774,7 @@ def main():
         except Exception:
             pass
     load_cred()
+    threading.Thread(target=refresh_worker, daemon=True).start()
     threading.Thread(target=refresh_loop, daemon=True).start()
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(('127.0.0.1', CFG['port']), Handler) as httpd:
