@@ -292,6 +292,8 @@ def refresh_loop():
 UI = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>破茧公众号时间线</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="alternate icon" href="/favicon.ico">
 <style>
 :root{--g:#07c160;--bg:#f6f7f9;--card:#fff;--tx:#1a1a1a;--sub:#888}
 *{box-sizing:border-box}body{margin:0;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--tx)}
@@ -493,6 +495,8 @@ load();loadOptions();setInterval(load,10000);
 
 SETTINGS_HTML = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>破茧设置</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="alternate icon" href="/favicon.ico">
 <style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#f6f7f9;margin:0;color:#1a1a1a}
 header{background:#fff;padding:16px 20px;border-bottom:1px solid #eee;font-size:18px;font-weight:600}
 main{max-width:640px;margin:0 auto;padding:24px 16px}
@@ -535,6 +539,8 @@ load();
 
 CRED_HTML = r"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>破茧凭证状态</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="alternate icon" href="/favicon.ico">
 <style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#f6f7f9;margin:0;color:#1a1a1a}
 header{background:#fff;padding:16px 20px;border-bottom:1px solid #eee;font-size:18px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
 header a{font-size:14px;color:#07c160;text-decoration:none;font-weight:400}
@@ -597,6 +603,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         p = urllib.parse.urlparse(self.path).path
         if p == '/' or p == '/index.html':
             self._send(200, UI, 'text/html; charset=utf-8')
+        elif p in ('/favicon.ico', '/favicon.svg'):
+            ico = p.endswith('.ico')
+            fp = os.path.join(HERE, '_pojian_favicon.ico' if ico else '_pojian_favicon.svg')
+            if os.path.exists(fp):
+                with open(fp, 'rb') as f:
+                    self._send(200, f.read(), 'image/x-icon' if ico else 'image/svg+xml')
+            else:
+                self._send(404, b'', 'text/plain')
         elif p == '/data.json':
             opened = opened_recent_keys()
             with LOCK:
