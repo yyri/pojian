@@ -157,6 +157,7 @@ LOCK = threading.Lock()
 CFG = {'port': 2024, 'interval': 300, 'max_accounts': 60, 'per_account': 12}
 LAST_AGGREGATE = 0.0   # 上次实际聚合时间
 MIN_REFRESH = 60       # 聚合防抖：距上次不足60秒则跳过，避免频繁打微信触发风控
+AGG_LOCK = threading.Lock()   # 同一时刻只允许一个聚合在跑，防并发重复拉取
 
 
 def load_names():
@@ -196,9 +197,18 @@ def resolve_names(accts):
 
 
 def aggregate():
+    if not AGG_LOCK.acquire(blocking=False):
+        return len(STATE['articles'])  # 已有聚合进行中
+    try:
+        if time.time() - LAST_AGGREGATE < MIN_REFRESH:
+            return len(STATE['articles'])  # 防抖：太频繁则沿用缓存
+        return _aggregate_once()
+    finally:
+        AGG_LOCK.release()
+
+
+def _aggregate_once():
     global LAST_AGGREGATE
-    if time.time() - LAST_AGGREGATE < MIN_REFRESH:
-        return len(STATE['articles'])  # 防抖：太频繁则沿用缓存
     accts = tl.extract_accounts(PROBE) if os.path.exists(PROBE) else []
     accts = accts[:CFG['max_accounts']]
     names = resolve_names(accts)
@@ -248,7 +258,13 @@ def aggregate():
 
 def refresh_loop():
     # 仅在点击文章（凭证日志变化）时聚合，不做持续定时更新（用户要求）
-    last_mtime = -1.0
+    try:
+        pm = os.path.getmtime(PROBE) if os.path.exists(PROBE) else 0
+        dm = os.path.getmtime(DATA_FILE) if os.path.exists(DATA_FILE) else 0
+        # 启动不立即全量拉取：仅当凭证日志比上次聚合结果新（停机期间有点击）才补一次
+        last_mtime = pm if pm <= dm else -1.0
+    except Exception:
+        last_mtime = -1.0
     while True:
         try:
             mtime = os.path.getmtime(PROBE) if os.path.exists(PROBE) else 0
@@ -432,7 +448,6 @@ async function loadCredBanner(){try{var r=await fetch('/credstatus');var j=await
  if(bad>0){bar.style.display='block';bar.innerHTML='⚠ 有 '+bad+' 个公众号凭证已失效，聚合无法拉取新文章。请打开 pojian 点开这些号的文章刷新凭证。 <a href="/credentials" style="color:#c0392b;font-weight:600">查看凭证状态 →</a>';}
  else{bar.style.display='none';}}catch(e){}}
 async function load(){
- try{await fetch('/refresh',{method:'POST'});}catch(e){}
  const r=await fetch('/data.json');const j=await r.json();
  DATA=j.articles;ACCTS=j.accounts;
  const sel=document.getElementById('acc');const cur=sel.value;
@@ -600,7 +615,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         p = urllib.parse.urlparse(self.path).path
         if p == '/refresh':
             if not STATE['refreshing']:
-                threading.Thread(target=lambda: aggregate(), daemon=True).start()
+                with LOCK:
+                    STATE['refreshing'] = True
+                def _run():
+                    try:
+                        aggregate()
+                    finally:
+                        with LOCK:
+                            STATE['refreshing'] = False
+                threading.Thread(target=_run, daemon=True).start()
             self._send(200, json.dumps({'ok': True, 'refreshing': True}))
         elif p == '/options':
             try:
@@ -661,8 +684,8 @@ def main():
                 STATE['last_refresh'] = os.path.getmtime(DATA_FILE)
         except Exception:
             pass
-    threading.Thread(target=refresh_loop, daemon=True).start()
     load_cred()
+    threading.Thread(target=refresh_loop, daemon=True).start()
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(('127.0.0.1', CFG['port']), Handler) as httpd:
         print('破茧时间线服务: http://localhost:%d  (每%d秒刷新)' % (CFG['port'], CFG['interval']), flush=True)
