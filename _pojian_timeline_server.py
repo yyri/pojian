@@ -227,6 +227,9 @@ def enqueue_refresh(force_all=False):
             is_new_key = (not prev) or (prev.get('key_sig') != sig)
             if prev and not is_new_key and not prev.get('valid') and str(prev.get('error', '')).startswith('ret=-3'):
                 continue  # key 未变且已失效：跳过
+            if (not force_all and prev and not is_new_key and prev.get('valid')
+                    and time.time() - prev.get('last_ok', 0) < 120):
+                continue  # 最近刚刷新成功，避免同一波多条捕获行重复入队刷新
             if (biz, sig) in QUEUE_SEEN:
                 continue
             prio = 0 if (is_new_key or force_all) else 1
