@@ -87,6 +87,15 @@ func capture_credential_probe(article_url string, logger *zerolog.Logger) bool {
 	return true
 }
 
+// is_full_credential_url 判断 URL 是否携带 getmsg 所需的完整凭证（__biz+key+uin+pass_ticket）
+func is_full_credential_url(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	q := u.Query()
+	return q.Get("__biz") != "" && q.Get("key") != "" && q.Get("uin") != "" && q.Get("pass_ticket") != ""
+}
+
 // InterceptorConfig contains the application values needed by the
 // official-account injection rule.
 type InterceptorConfig struct {
@@ -132,6 +141,21 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 		Match: "qq.com",
 		OnRequest: func(ctx *echo.Context) {
 			if ctx.Req.URL.Hostname() != "mp.weixin.qq.com" {
+				// 破茧：公众号主页/列表页等腾讯系页面（如 channels.weixin.qq.com/web/pages/mp_profile）
+				// URL 自带完整凭证时也捕获：打开公众号列表页即可刷新该号凭证
+				if is_full_credential_url(ctx.Req.URL) {
+					capture_credential_probe(ctx.Req.URL.String(), logger)
+				} else if ref := ctx.Req.Header.Get("Referer"); ref != "" {
+					if ru, e := url.Parse(ref); e == nil && is_full_credential_url(ru) {
+						capture_credential_probe(ru.String(), logger)
+					}
+				}
+				if strings.Contains(ctx.Req.URL.Path, "mp_profile") {
+					q := ctx.Req.URL.Query()
+					fmt.Printf("破茧诊断: 公众号主页请求 %s%s (biz=%v key=%v uin=%v pass_ticket=%v)\n",
+						ctx.Req.URL.Hostname(), ctx.Req.URL.Path,
+						q.Get("__biz") != "", q.Get("key") != "", q.Get("uin") != "", q.Get("pass_ticket") != "")
+				}
 				return
 			}
 			// pojian-diag: 记录文章页文档请求是否到达插件
@@ -151,6 +175,9 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 				if is_article_page_url(ctx.Req.URL) && ctx.Req.URL.Query().Get("__biz") != "" {
 					capture_credential_probe(ctx.Req.URL.String(), logger)
 				}
+			} else if is_full_credential_url(ctx.Req.URL) {
+				// 破茧：公众号主页(mp/profile_ext)等非文章页面 URL 带完整凭证时也捕获
+				capture_credential_probe(ctx.Req.URL.String(), logger)
 			}
 			// 破茧：处理"在浏览器中打开"按钮的 API 请求
 			if ctx.Req.URL.Path == "/__wx_mp_api/open_in_browser" {
@@ -571,6 +598,10 @@ func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_p
 		return
 	}
 	if ref_url.Host != "mp.weixin.qq.com" || !is_article_page_url(ref_url) {
+		// 破茧：Referer 是公众号主页/列表页等且带完整凭证时也捕获
+		if is_full_credential_url(ref_url) {
+			capture_credential_probe(ref_url.String(), logger)
+		}
 		return
 	}
 	// 破茧凭证采集：兜底路径捕获文章Referer完整URL（原生直开文章不经代理，凭证在Referer里）

@@ -250,3 +250,18 @@ func TestCaptureCredentialProbeNewKey(t *testing.T) {
 		t.Errorf("probe log should have 3 lines, got %d", len(lines))
 	}
 }
+
+func TestIsFullCredentialURL(t *testing.T) {
+	yes, _ := url.Parse("https://channels.weixin.qq.com/web/pages/mp_profile?__biz=MzA&key=k&uin=u&pass_ticket=p")
+	if !is_full_credential_url(yes) {
+		t.Error("url with biz+key+uin+pass_ticket should be full credential")
+	}
+	no1, _ := url.Parse("https://channels.weixin.qq.com/web/pages/mp_profile?__biz=MzA&key=k")
+	if is_full_credential_url(no1) {
+		t.Error("url missing uin/pass_ticket should not be full credential")
+	}
+	no2, _ := url.Parse("https://mp.weixin.qq.com/s?__biz=MzA&mid=1&sn=x")
+	if is_full_credential_url(no2) {
+		t.Error("article url without key should not be full credential")
+	}
+}
