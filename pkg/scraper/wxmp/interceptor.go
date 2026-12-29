@@ -1,10 +1,8 @@
 package wxmp
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
 	"os"
@@ -143,30 +141,12 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 		Match: "qq.com",
 		OnRequest: func(ctx *echo.Context) {
 			if ctx.Req.URL.Hostname() != "mp.weixin.qq.com" {
-				// 破茧：公众号主页/列表页等腾讯系页面（如 channels.weixin.qq.com/web/pages/mp_profile）
-				// URL 自带完整凭证时也捕获：打开公众号列表页即可刷新该号凭证
+				// 破茧：腾讯系页面 URL 或 Referer 自带完整凭证(__biz+key+uin+pass_ticket)时捕获
 				if is_full_credential_url(ctx.Req.URL) {
 					capture_credential_probe(ctx.Req.URL.String(), logger)
 				} else if ref := ctx.Req.Header.Get("Referer"); ref != "" {
 					if ru, e := url.Parse(ref); e == nil && is_full_credential_url(ru) {
 						capture_credential_probe(ru.String(), logger)
-					}
-				}
-				if strings.Contains(ctx.Req.URL.Path, "mp_profile") || (ctx.Req.Method == "GET" && strings.HasPrefix(ctx.Req.URL.Path, "/web/pages/")) {
-					q := ctx.Req.URL.Query()
-					fmt.Printf("破茧诊断: %s %s%s q=%q ref=%q (biz=%v key=%v uin=%v pass_ticket=%v)\n",
-						ctx.Req.Method, ctx.Req.URL.Hostname(), ctx.Req.URL.Path,
-						truncate_str(ctx.Req.URL.RawQuery, 400), truncate_str(ctx.Req.Header.Get("Referer"), 160),
-						q.Get("__biz") != "", q.Get("key") != "", q.Get("uin") != "", q.Get("pass_ticket") != "")
-					if strings.Contains(ctx.Req.URL.Path, "mp_profile") {
-						var names []string
-						for _, part := range strings.Split(ctx.Req.Header.Get("Cookie"), ";") {
-							part = strings.TrimSpace(part)
-							if i := strings.Index(part, "="); i > 0 {
-								names = append(names, part[:i])
-							}
-						}
-						fmt.Printf("   cookie names: %s\n", strings.Join(names, ","))
 					}
 				}
 				return
@@ -230,30 +210,6 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 			if settings.CloseWeChatView && strings.Contains(response_content_type, "javascript") {
 				maybe_patch_article_close_snippet(ctx, &close_pending, logger)
 				return
-			}
-			// 破茧诊断：公众号主页响应落盘（状态/头/响应体），便于分析页面里的文章列表与会话参数
-			if hostname != "mp.weixin.qq.com" && strings.Contains(ctx.Req.URL.Path, "mp_profile") && ctx.Res != nil {
-				meta := fmt.Sprintf("status=%d ct=%q ce=%q cl=%d loc=%q url=%s\n",
-					ctx.Res.StatusCode, ctx.Res.Header.Get("Content-Type"), ctx.Res.Header.Get("Content-Encoding"),
-					ctx.Res.ContentLength, ctx.Res.Header.Get("Location"), ctx.Req.URL.String())
-				_ = os.WriteFile("pojian_mp_profile_meta.txt", []byte(meta), 0644)
-				fmt.Print("破茧诊断: 主页响应 " + meta)
-				if body, err := ctx.GetResponseBody(); err == nil {
-					fmt.Printf("破茧诊断: 主页响应体长度 %d\n", len(body))
-					if len(body) > 0 {
-						if werr := os.WriteFile("pojian_mp_profile_dump.html", []byte(body), 0644); werr != nil {
-							fmt.Println("破茧诊断: 写 dump 失败:", werr)
-						}
-					}
-				} else {
-					fmt.Println("破茧诊断: 读取主页响应体失败:", err)
-					if ctx.Res.Body != nil {
-						if raw, e := io.ReadAll(ctx.Res.Body); e == nil && len(raw) > 0 {
-							ctx.Res.Body = io.NopCloser(bytes.NewReader(raw))
-							_ = os.WriteFile("pojian_mp_profile_dump.raw", raw, 0644)
-						}
-					}
-				}
 			}
 			if hostname != "mp.weixin.qq.com" || !strings.Contains(response_content_type, "text/html") {
 				return
