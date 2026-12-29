@@ -68,3 +68,7 @@ __pycache__/
 pojian_runtime.json
 pojian_hidden.json
 pojian_cred_status.json
+pojian_capture.log
+
+pojian_console.log
+pojian_console.err
