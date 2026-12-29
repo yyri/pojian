@@ -311,8 +311,11 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px 60px}
 .daygrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;align-items:start}
 .dayblock .day{margin-top:0}
 .card{background:var(--card);border-radius:12px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
-.aname{font-size:14px;font-weight:600;color:var(--g);margin-bottom:6px;display:flex;justify-content:space-between;align-items:baseline}
+.aname{font-size:14px;font-weight:600;color:var(--g);margin-bottom:6px;display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .aname .cnt{color:#bbb;font-weight:400;font-size:12px}
+.nameright{display:inline-flex;align-items:center;gap:8px;flex:none}
+.skipdaybtn{font-size:11px;font-weight:400;color:#888;background:#f0f0f0;border:none;border-radius:4px;padding:2px 8px;cursor:pointer;white-space:nowrap}
+.skipdaybtn:hover{background:#e0e0e0;color:#333}
 .push{padding:9px 0;border-top:1px solid #f0f0f0}
 .push:first-of-type{border-top:none}
 .pt{font-size:11px;color:#bbb;margin-right:6px}
@@ -369,8 +372,11 @@ function tags(x){var t='';if(isImg(x))t+='<span class="imgtag">贴图</span>';if
 function link(x){return tags(x)+(x.url?'<a href="'+esc(x.url)+'" target="_blank" data-dk="'+esc(x.dedup_key||'')+'" onclick="markRead(this)">'+esc(x.title)+'</a>':esc(x.title));}
 function markRead(a){var k=a.getAttribute('data-dk');if(!k)return;for(const x of DATA){if(x.dedup_key===k)x.opened_recent=true;}try{fetch('/mark-opened',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,body:JSON.stringify({key:k,url:a.href})}).catch(function(){});}catch(e){}setTimeout(render,60);}
 let HIDDEN=new Set();
-function buildCard(A,showHidden,skipOpened){
+function dayPushKeys(biz,d){var s=new Set();for(const x of DATA){if(x.biz===biz&&day(x.time)===d)s.add(biz+'|'+(x.push_id||('t'+x.title)));}return Array.from(s);}
+function buildCard(A,showHidden,skipOpened,d){
  const pushes=Object.values(A.pushes).sort((a,b)=>b.time-a.time);
+ const dkeys=dayPushKeys(A.biz,d);
+ const allHid=dkeys.length>0&&dkeys.every(k=>HIDDEN.has(k));
  let inner='';let shown=0;
  for(const P of pushes){
    const key=A.biz+'|'+P.pid;const hid=HIDDEN.has(key);
@@ -386,7 +392,7 @@ function buildCard(A,showHidden,skipOpened){
    inner+='</div>';
  }
  if(!shown)return '';
- return '<div class="card"><div class="aname"><span>'+esc(A.name)+'</span><span class="cnt">'+shown+' 条</span></div>'+inner+'</div>';
+ return '<div class="card"><div class="aname"><span>'+esc(A.name)+'</span><span class="nameright"><span class="cnt">'+shown+' 条</span><button class="skipdaybtn" data-biz="'+esc(A.biz)+'" data-day="'+esc(d)+'" onclick="toggleSkipDay(this)">'+(allHid?'恢复当天':'跳过当天')+'</button></span></div>'+inner+'</div>';
 }
 function render(){
  const q=document.getElementById('q').value.trim().toLowerCase();
@@ -415,14 +421,14 @@ function render(){
    // 单一公众号：每天一块，3列并排，避免每天一篇时浪费宽度
    let blocks='';
    for(const d of dayKeys){
-     let cards='';for(const A of Object.values(days[d]))cards+=buildCard(A,showHidden,skipOpened);
+     let cards='';for(const A of Object.values(days[d]))cards+=buildCard(A,showHidden,skipOpened,d);
      if(cards)blocks+='<div class="dayblock"><div class="day">'+d+'</div>'+cards+'</div>';
    }
    html=blocks?'<div class="daygrid">'+blocks+'</div>':empty;
  }else{
    for(const d of dayKeys){
      let grid='';const accs=Object.values(days[d]).sort((a,b)=>b.latest-a.latest);
-     for(const A of accs)grid+=buildCard(A,showHidden,skipOpened);
+     for(const A of accs)grid+=buildCard(A,showHidden,skipOpened,d);
      if(grid)html+='<div class="day">'+d+'</div><div class="grid">'+grid+'</div>';
    }
    if(!html)html=empty;
@@ -434,6 +440,16 @@ async function toggleSkip(btn){
  var key=btn.dataset.key;var act=HIDDEN.has(key)?'remove':'add';
  try{await fetch('/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:act,key:key})});}catch(e){}
  if(act==='add')HIDDEN.add(key);else HIDDEN.delete(key);
+ render();
+}
+async function toggleSkipDay(btn){
+ var biz=btn.dataset.biz;var d=btn.dataset.day;
+ var keys=dayPushKeys(biz,d);
+ if(!keys.length)return;
+ var allH=keys.every(function(k){return HIDDEN.has(k);});
+ var act=allH?'remove':'add';
+ try{await fetch('/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:act,keys:keys})});}catch(e){}
+ for(const k of keys){if(act==='add')HIDDEN.add(k);else HIDDEN.delete(k);}
  render();
 }
 async function loadOptions(){try{var r=await fetch('/options');var j=await r.json();
@@ -637,15 +653,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 n = int(self.headers.get('Content-Length', 0))
                 body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
-                keys = read_hidden()
-                key = body.get('key', '')
-                if key:
+                hidden = read_hidden()
+                toks = body.get('keys')
+                if not isinstance(toks, list):
+                    toks = [body.get('key', '')]
+                toks = [k for k in toks if k]
+                if toks:
                     if body.get('action') == 'remove':
-                        keys.discard(key)
+                        for k in toks:
+                            hidden.discard(k)
                     else:
-                        keys.add(key)
-                    write_hidden(keys)
-                self._send(200, json.dumps({'hidden': sorted(keys)}, ensure_ascii=False))
+                        for k in toks:
+                            hidden.add(k)
+                    write_hidden(hidden)
+                self._send(200, json.dumps({'hidden': sorted(hidden)}, ensure_ascii=False))
             except Exception as e:
                 self._send(400, json.dumps({'error': str(e)}))
         elif p == '/mark-opened':
