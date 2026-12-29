@@ -49,16 +49,17 @@ def write_hidden(keys):
 
 
 OPENED_FILE = os.path.join(HERE, 'pojian_opened_articles.json')
+TIMELINE_OPENED_FILE = os.path.join(HERE, 'pojian_timeline_opened.json')
 OPENED_WINDOW = 7 * 24 * 3600
+OPENED_LOCK = threading.Lock()
 
 
-def opened_recent_keys():
-    """近7天打开过的文章去重key集合（与pojian normalize_article_url一致：biz/mid/idx/sn）。"""
+def _recent_keys_from(path):
     keys = set()
-    if not os.path.exists(OPENED_FILE):
+    if not os.path.exists(path):
         return keys
     try:
-        data = json.load(open(OPENED_FILE, encoding='utf-8'))
+        data = json.load(open(path, encoding='utf-8'))
     except Exception:
         return keys
     now = time.time()
@@ -77,16 +78,59 @@ def opened_recent_keys():
     return keys
 
 
+def opened_recent_keys():
+    """近7天打开过的文章去重key集合（pojian共享记录 ∪ 时间线点击记录）。"""
+    return _recent_keys_from(OPENED_FILE) | _recent_keys_from(TIMELINE_OPENED_FILE)
+
+
+def _is_recent(v, now):
+    ts = v.get('opened_at') if isinstance(v, dict) else v
+    epoch = None
+    if isinstance(ts, (int, float)):
+        epoch = float(ts)
+    elif isinstance(ts, str):
+        try:
+            epoch = datetime.datetime.fromisoformat(ts).timestamp()
+        except Exception:
+            epoch = None
+    return epoch is not None and now - epoch < OPENED_WINDOW
+
+
+def mark_opened(key, url):
+    """时间线点击链接→记为已打开。写独立文件，避免与pojian进程内存快照写回互相覆盖。"""
+    key = (key or '').strip()
+    if not key:
+        return
+    with OPENED_LOCK:
+        data = {}
+        if os.path.exists(TIMELINE_OPENED_FILE):
+            try:
+                data = json.load(open(TIMELINE_OPENED_FILE, encoding='utf-8'))
+            except Exception:
+                data = {}
+        now = time.time()
+        pruned = {k: v for k, v in data.items() if _is_recent(v, now)}
+        pruned[key] = {'url': url or '',
+                       'opened_at': datetime.datetime.now().astimezone().isoformat(timespec='seconds')}
+        tmp = TIMELINE_OPENED_FILE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(pruned, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, TIMELINE_OPENED_FILE)
+
+
 def article_dedup_key(x):
-    """从文章URL算去重key，匹配pojian opened记录。"""
+    """从文章URL算去重key，匹配pojian opened记录（与Go normalize_article_url一致）。"""
     try:
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(x.get('url', '')).query)
+        u = urllib.parse.urlparse(x.get('url', ''))
+        q = urllib.parse.parse_qs(u.query)
         biz = q.get('__biz', [''])[0]
         mid = q.get('mid', [''])[0]
         idx = q.get('idx', [''])[0]
         sn = q.get('sn', [''])[0]
         if biz and mid and sn:
             return 'biz=%s&mid=%s&idx=%s&sn=%s' % (biz, mid, idx, sn)
+        if u.path:
+            return u.path + '?' + u.query
     except Exception:
         pass
     return None
@@ -306,7 +350,8 @@ function day(t){const d=new Date(t*1000);return d.getFullYear()+'-'+String(d.get
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function isImg(x){return x.show_type==5||(x.url||'').indexOf('image_detail')>=0;}
 function tags(x){var t='';if(isImg(x))t+='<span class="imgtag">贴图</span>';if(x.copyright==11)t+='<span class="origtag">原创</span>';else if(x.copyright==100)t+='<span class="reposttag">转载</span>';return t;}
-function link(x){return tags(x)+(x.url?'<a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a>':esc(x.title));}
+function link(x){return tags(x)+(x.url?'<a href="'+esc(x.url)+'" target="_blank" data-dk="'+esc(x.dedup_key||'')+'" onclick="markRead(this)">'+esc(x.title)+'</a>':esc(x.title));}
+function markRead(a){var k=a.getAttribute('data-dk');if(!k)return;for(const x of DATA){if(x.dedup_key===k)x.opened_recent=true;}try{fetch('/mark-opened',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,body:JSON.stringify({key:k,url:a.href})}).catch(function(){});}catch(e){}setTimeout(render,60);}
 let HIDDEN=new Set();
 function buildCard(A,showHidden,skipOpened){
  const pushes=Object.values(A.pushes).sort((a,b)=>b.time-a.time);
@@ -319,9 +364,9 @@ function buildCard(A,showHidden,skipOpened){
    inner+='<div class="push'+(hid?' phidden':'')+'">';
    if(P.main){inner+='<div class="main"><span class="pt">'+fmt(P.main.time)+'</span><span class="mtitle">'+(hid?'<span class="skiptag">已跳过</span>':'')+link(P.main)+'</span><button class="skipbtn" data-key="'+esc(key)+'" onclick="toggleSkip(this)">'+(hid?'恢复':'跳过')+'</button></div>'
      +(P.main.digest?'<div class="dg">'+esc(P.main.digest.slice(0,60))+'</div>':'');}
-   if(P.subs.length){inner+='<div class="subs">';
-     for(const s of P.subs)inner+='<div class="sub"><span class="pt">'+fmt(s.time)+'</span>'+link(s)+'</div>';
-     inner+='</div>';}
+   if(P.subs.length){let sh='';
+     for(const s of P.subs){if(skipOpened&&s.opened_recent)continue;sh+='<div class="sub"><span class="pt">'+fmt(s.time)+'</span>'+link(s)+'</div>';}
+     if(sh)inner+='<div class="subs">'+sh+'</div>';}
    inner+='</div>';
  }
  if(!shown)return '';
@@ -529,6 +574,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     y = dict(x)
                     k = article_dedup_key(x)
                     y['opened_recent'] = bool(k and k in opened)
+                    y['dedup_key'] = k or ''
                     arts.append(y)
                 payload = {'articles': arts, 'accounts': STATE['accounts'],
                            'last_refresh': STATE['last_refresh'], 'refreshing': STATE['refreshing'],
@@ -577,6 +623,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         keys.add(key)
                     write_hidden(keys)
                 self._send(200, json.dumps({'hidden': sorted(keys)}, ensure_ascii=False))
+            except Exception as e:
+                self._send(400, json.dumps({'error': str(e)}))
+        elif p == '/mark-opened':
+            try:
+                n = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
+                mark_opened(body.get('key', ''), body.get('url', ''))
+                self._send(200, json.dumps({'ok': True}))
             except Exception as e:
                 self._send(400, json.dumps({'error': str(e)}))
         else:
