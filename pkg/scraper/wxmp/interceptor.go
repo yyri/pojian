@@ -1,8 +1,10 @@
 package wxmp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -229,10 +231,28 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 				maybe_patch_article_close_snippet(ctx, &close_pending, logger)
 				return
 			}
-			// 破茧诊断：公众号主页响应 HTML 落盘，便于分析页面里的会话参数
-			if hostname != "mp.weixin.qq.com" && strings.Contains(ctx.Req.URL.Path, "mp_profile") {
-				if body, err := ctx.GetResponseBody(); err == nil && len(body) > 0 {
-					_ = os.WriteFile("pojian_mp_profile_dump.html", []byte(body), 0644)
+			// 破茧诊断：公众号主页响应落盘（状态/头/响应体），便于分析页面里的文章列表与会话参数
+			if hostname != "mp.weixin.qq.com" && strings.Contains(ctx.Req.URL.Path, "mp_profile") && ctx.Res != nil {
+				meta := fmt.Sprintf("status=%d ct=%q ce=%q cl=%d loc=%q url=%s\n",
+					ctx.Res.StatusCode, ctx.Res.Header.Get("Content-Type"), ctx.Res.Header.Get("Content-Encoding"),
+					ctx.Res.ContentLength, ctx.Res.Header.Get("Location"), ctx.Req.URL.String())
+				_ = os.WriteFile("pojian_mp_profile_meta.txt", []byte(meta), 0644)
+				fmt.Print("破茧诊断: 主页响应 " + meta)
+				if body, err := ctx.GetResponseBody(); err == nil {
+					fmt.Printf("破茧诊断: 主页响应体长度 %d\n", len(body))
+					if len(body) > 0 {
+						if werr := os.WriteFile("pojian_mp_profile_dump.html", []byte(body), 0644); werr != nil {
+							fmt.Println("破茧诊断: 写 dump 失败:", werr)
+						}
+					}
+				} else {
+					fmt.Println("破茧诊断: 读取主页响应体失败:", err)
+					if ctx.Res.Body != nil {
+						if raw, e := io.ReadAll(ctx.Res.Body); e == nil && len(raw) > 0 {
+							ctx.Res.Body = io.NopCloser(bytes.NewReader(raw))
+							_ = os.WriteFile("pojian_mp_profile_dump.raw", raw, 0644)
+						}
+					}
 				}
 			}
 			if hostname != "mp.weixin.qq.com" || !strings.Contains(response_content_type, "text/html") {
