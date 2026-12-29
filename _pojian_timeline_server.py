@@ -5,7 +5,7 @@
 - 破茧点开文章时可打开 http://localhost:2024/?biz=<biz> 聚焦该号
 用法: python _pojian_timeline_server.py [--port 2024] [--interval 1800] [--max-accounts 60]
 """
-import http.server, socketserver, threading, json, os, time, datetime, argparse, urllib.parse, urllib.request, traceback
+import http.server, socketserver, threading, json, os, time, datetime, argparse, urllib.parse, urllib.request, traceback, hashlib
 import _pojian_timeline as tl
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -147,6 +147,15 @@ def load_cred():
             CRED_STATUS = json.load(open(CRED_FILE, encoding='utf-8'))
         except Exception:
             CRED_STATUS = {}
+    # 旧状态缺 key_sig：当探针未比上次聚合结果新时，用当前 key 补齐指纹（下次聚合可跳过未变化的失效号）
+    try:
+        if os.path.exists(PROBE) and os.path.exists(DATA_FILE) and os.path.getmtime(PROBE) <= os.path.getmtime(DATA_FILE):
+            for a in tl.extract_accounts(PROBE):
+                v = CRED_STATUS.get(a['biz'])
+                if isinstance(v, dict) and 'key_sig' not in v:
+                    v['key_sig'] = key_sig(a.get('key', ''))
+    except Exception:
+        pass
 
 
 def save_cred():
@@ -154,7 +163,7 @@ def save_cred():
 
 STATE = {'articles': [], 'accounts': [], 'last_refresh': 0, 'refreshing': False, 'error': ''}
 LOCK = threading.Lock()
-CFG = {'port': 2024, 'interval': 300, 'max_accounts': 60, 'per_account': 12}
+CFG = {'port': 2024, 'interval': 300, 'max_accounts': 200, 'per_account': 12}
 LAST_AGGREGATE = 0.0   # 上次实际聚合时间
 MIN_REFRESH = 60       # 聚合防抖：距上次不足60秒则跳过，避免频繁打微信触发风控
 AGG_LOCK = threading.Lock()   # 同一时刻只允许一个聚合在跑，防并发重复拉取
@@ -207,6 +216,11 @@ def aggregate():
         AGG_LOCK.release()
 
 
+def key_sig(key):
+    """凭证 key 指纹（不落盘明文，用于判断该号 key 是否变化）。"""
+    return hashlib.sha1((key or '').encode('utf-8')).hexdigest()[:12]
+
+
 def _aggregate_once():
     global LAST_AGGREGATE
     accts = tl.extract_accounts(PROBE) if os.path.exists(PROBE) else []
@@ -222,15 +236,25 @@ def _aggregate_once():
     for a in accts:
         biz = a['biz']
         name = names.get(biz, biz)
+        sig = key_sig(a.get('key', ''))
+        prev = CRED_STATUS.get(biz, {})
+        # 该号 key 未变化且上次已判定 key 失效(-3)：跳过请求，避免无意义打微信
+        if prev and not prev.get('valid') and prev.get('key_sig') == sig and str(prev.get('error', '')).startswith('ret=-3'):
+            CRED_STATUS[biz] = {'name': name, 'last_check': now,
+                                'last_ok': prev.get('last_ok', 0),
+                                'valid': False, 'error': prev.get('error', ''), 'key_sig': sig}
+            if biz in store and store[biz]:
+                account_list.append({'biz': biz, 'name': name, 'count': len(store[biz]), 'fresh': False})
+            continue
         try:
             arts, err = tl.getmsg(a, CFG['per_account'])
         except Exception as e:
             arts, err = None, str(e)[:80]
         ok = err is None
-        prev = CRED_STATUS.get(biz, {})
         CRED_STATUS[biz] = {'name': name, 'last_check': now,
                             'last_ok': now if ok else prev.get('last_ok', 0),
-                            'valid': ok, 'error': '' if ok else (err or '无数据')}
+                            'valid': ok, 'error': '' if ok else (err or '无数据'),
+                            'key_sig': sig}
         if not err and arts:
             for x in arts:
                 x['account'] = name
@@ -555,7 +579,7 @@ th{background:#fafafa;color:#666;font-weight:600}
 </style></head><body>
 <header><span>破茧 · 公众号凭证状态</span><a href="/">← 返回时间线</a></header>
 <main>
-<div class="note">凭证由 pojian 在你点开文章时捕获。聚合服务用凭证定时拉取文章；凭证约几小时过期，失效后需<b>打开 pojian 点开该号文章</b>刷新。下表随聚合自动更新。</div>
+<div class="note">凭证由 pojian 在你点开文章时捕获，<b>每个公众号的凭证相互独立</b>（打开哪个号的文章只刷新哪个号）；凭证约几小时过期，失效后需在 pojian 里点开<b>该号</b>文章刷新。下表随聚合自动更新。</div>
 <div class="sum" id="sum"></div>
 <table><thead><tr><th>公众号</th><th>状态</th><th>最后成功更新</th><th>最后检查</th><th>错误</th></tr></thead><tbody id="tb"></tbody></table>
 </main>
@@ -699,7 +723,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=2024)
     ap.add_argument('--interval', type=int, default=300)
-    ap.add_argument('--max-accounts', type=int, default=60)
+    ap.add_argument('--max-accounts', type=int, default=200)
     ap.add_argument('--per-account', type=int, default=12)
     args = ap.parse_args()
     CFG.update(port=args.port, interval=args.interval, max_accounts=args.max_accounts, per_account=args.per_account)
