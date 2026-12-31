@@ -13,7 +13,6 @@ import (
 type MPPluginConfig struct {
 	OpenInSystemBrowser       bool
 	CloseWeChatView           bool
-	TimelineUrl               string
 	RemoteServerProtocol      string
 	RemoteServerHostname      string
 	RemoteServerPort          int
@@ -41,14 +40,6 @@ func (c *MPPluginConfig) ConfigSchema() []config.ConfigField {
 			Default:     false,
 			Description: "文章不在微信内置浏览器打开：直接转系统浏览器并自动关闭微信页面（需开启系统浏览器打开文章）",
 			Title:       "微信页面自动关闭",
-			Group:       "OfficialAccount",
-		},
-		{
-			Key:         "timelineUrl",
-			Type:        config.ConfigTypeString,
-			Default:     "",
-			Description: "设置后点开文章改为打开此时间线URL（自动附?biz=聚焦该号），如 http://localhost:2024；留空则打开文章本身",
-			Title:       "时间线URL",
 			Group:       "OfficialAccount",
 		},
 		{
@@ -117,7 +108,6 @@ func (c *MPPluginConfig) ConfigSchema() []config.ConfigField {
 func (c *MPPluginConfig) ApplyConfig(sub *config.SubViper) error {
 	c.OpenInSystemBrowser = sub.GetBool("openInSystemBrowser")
 	c.CloseWeChatView = sub.GetBool("closeWeChatView")
-	c.TimelineUrl = sub.GetString("timelineUrl")
 	c.RemoteServerProtocol = sub.GetString("remoteServer.protocol")
 	c.RemoteServerHostname = sub.GetString("remoteServer.hostname")
 	c.RemoteServerPort = sub.GetInt("remoteServer.port")
@@ -138,7 +128,6 @@ func new_official_account_config(cfg *config.Config) *wxmp.OfficialAccountConfig
 		Enabled:                   true,
 		OpenInSystemBrowser:       cfg.GetBool("mp.openInSystemBrowser"),
 		CloseWeChatView:           cfg.GetBool("mp.closeWeChatView"),
-		TimelineUrl:               cfg.GetString("mp.timelineUrl"),
 		WorkDir:                   cfg.WorkDir,
 		DebugShowError:            cfg.GetBool("debug.error"),
 		Protocol:                  protocol,

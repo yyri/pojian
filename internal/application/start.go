@@ -51,12 +51,6 @@ func printFeatures(cfg *config.Config) {
 	fmt.Println("当前功能：")
 	fmt.Printf("  · 公众号文章自动转系统浏览器：%s\n", onOff(cfg.GetBool("mp.openInSystemBrowser")))
 	fmt.Printf("  · 微信内文章页自动关闭：%s\n", onOff(cfg.GetBool("mp.closeWeChatView")))
-	if tu := cfg.GetString("mp.timelineUrl"); tu != "" {
-		fmt.Printf("  · 点开文章直达时间线：%s\n", tu)
-	} else {
-		fmt.Println("  · 点开文章直达时间线：关（配置 mp.timelineUrl 启用）")
-	}
-	fmt.Println("  · 公众号时间线服务：http://localhost:2024（随启动自动拉起）")
 	fmt.Println("  · engineConfig 守护：自动维持视频号网页版（随启动自动拉起）")
 	fmt.Println("  · 视频号 / 公众号文章下载（上游功能）")
 	fmt.Println("  · 文章打开一周去重（跨重启）")
@@ -85,7 +79,7 @@ func Start(cfg *config.Config) error {
 	}
 	fmt.Printf("破茧而出，跳出微信的封闭生态\n\n")
 
-	// 拉起伴生服务（公众号时间线 + engineConfig 守护），已在运行则跳过
+	// 拉起伴生服务（engineConfig 守护），已在运行则跳过
 	companion.Start(cfg.Logger())
 
 	printFeatures(cfg)

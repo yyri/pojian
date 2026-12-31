@@ -22,80 +22,6 @@ import (
 
 var csp_nonce_reg = regexp.MustCompile(`'nonce-([^']+)'`)
 
-const credential_probe_file = "pojian_credential_probe.log"
-
-// 破茧凭证采集：biz -> 上次捕获到的 key，用于识别"新 key"（首次或变化时控制台提示）
-var credential_key_state sync.Map
-var credential_key_loaded sync.Once
-
-func load_credential_keys() {
-	credential_key_loaded.Do(func() {
-		data, err := os.ReadFile(credential_probe_file)
-		if err != nil {
-			return
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			u, err := url.Parse(line)
-			if err != nil {
-				continue
-			}
-			q := u.Query()
-			if biz, key := q.Get("__biz"), q.Get("key"); biz != "" && key != "" {
-				credential_key_state.Store(biz, key)
-			}
-		}
-	})
-}
-
-// capture_credential_probe 记录文章完整URL（含getmsg所需key/uin/pass_ticket）到探针日志。
-// 捕获到该公众号的新 key（首次或与上次不同）时在控制台提示；返回是否为新 key。
-func capture_credential_probe(article_url string, logger *zerolog.Logger) bool {
-	u, err := url.Parse(article_url)
-	if err != nil {
-		return false
-	}
-	q := u.Query()
-	biz := q.Get("__biz")
-	if biz == "" {
-		return false
-	}
-	load_credential_keys()
-	if f, e := os.OpenFile(credential_probe_file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e == nil {
-		fmt.Fprintln(f, article_url)
-		f.Close()
-	}
-	key := q.Get("key")
-	if key == "" {
-		return false
-	}
-	if prev, ok := credential_key_state.Load(biz); ok && prev.(string) == key {
-		return false
-	}
-	credential_key_state.Store(biz, key)
-	preview := key
-	if len(preview) > 12 {
-		preview = preview[:12] + "…"
-	}
-	fmt.Printf("\n破茧 - 捕获到新凭证 key（公众号 %s）\nkey=%s\n\n", biz, preview)
-	if logger != nil {
-		logger.Info().Str("component", "pojian-diag").Str("biz", biz).Str("key_prefix", preview).Msg("captured new credential key")
-	}
-	return true
-}
-
-// is_full_credential_url 判断 URL 是否携带 getmsg 所需的完整凭证（__biz+key+uin+pass_ticket）
-func is_full_credential_url(u *url.URL) bool {
-	if u == nil {
-		return false
-	}
-	q := u.Query()
-	return q.Get("__biz") != "" && q.Get("key") != "" && q.Get("uin") != "" && q.Get("pass_ticket") != ""
-}
-
 // InterceptorConfig contains the application values needed by the
 // official-account injection rule.
 type InterceptorConfig struct {
@@ -141,36 +67,7 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 		Match: "qq.com",
 		OnRequest: func(ctx *echo.Context) {
 			if ctx.Req.URL.Hostname() != "mp.weixin.qq.com" {
-				// 破茧：腾讯系页面 URL 或 Referer 自带完整凭证(__biz+key+uin+pass_ticket)时捕获
-				if is_full_credential_url(ctx.Req.URL) {
-					capture_credential_probe(ctx.Req.URL.String(), logger)
-				} else if ref := ctx.Req.Header.Get("Referer"); ref != "" {
-					if ru, e := url.Parse(ref); e == nil && is_full_credential_url(ru) {
-						capture_credential_probe(ru.String(), logger)
-					}
-				}
 				return
-			}
-			// pojian-diag: 记录文章页文档请求是否到达插件
-			if strings.HasPrefix(ctx.Req.URL.Path, "/s") {
-				fmt.Printf("破茧诊断: 文章页请求到达 method=%s 文章页=%v referer=%s\n",
-					ctx.Req.Method, is_article_page_url(ctx.Req.URL), truncate_str(ctx.Req.Header.Get("Referer"), 60))
-				if logger != nil {
-					logger.Info().
-						Str("component", "pojian-diag").
-						Str("method", ctx.Req.Method).
-						Bool("is_article_page", is_article_page_url(ctx.Req.URL)).
-						Str("query", truncate_str(ctx.Req.URL.RawQuery, 200)).
-						Str("referer", truncate_str(ctx.Req.Header.Get("Referer"), 120)).
-						Msg("article page request seen")
-				}
-				// 破茧凭证采集：记录文章完整URL（含getmsg所需key/uin/pass_ticket），供时间线工具聚合
-				if is_article_page_url(ctx.Req.URL) && ctx.Req.URL.Query().Get("__biz") != "" {
-					capture_credential_probe(ctx.Req.URL.String(), logger)
-				}
-			} else if is_full_credential_url(ctx.Req.URL) {
-				// 破茧：公众号主页(mp/profile_ext)等非文章页面 URL 带完整凭证时也捕获
-				capture_credential_probe(ctx.Req.URL.String(), logger)
 			}
 			// 破茧：处理"在浏览器中打开"按钮的 API 请求
 			if ctx.Req.URL.Path == "/__wx_mp_api/open_in_browser" {
@@ -181,15 +78,14 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
 			// 微信内置浏览器加载文章HTML不走系统代理，但后续的API请求（如 /mp/jsmonitor）会走代理
 			// 我们通过这些请求的 Referer 头来识别正在浏览的文章
 			if settings.OpenInSystemBrowser {
-				opts := LoadRuntimeOptions(settings.WorkDir)
-				// 文章页面（重新）加载：由运行时开关决定 mock/打开/关窗；全关则不 mock 让文章正常加载
+				// 文章页面（重新）加载：自动转系统浏览器并关闭微信页面
 				if ctx.Req.Method == "GET" && is_article_page_url(ctx.Req.URL) {
-					if handle_article_page_load(ctx, &article_states, opened_articles_path, settings.TimelineUrl, settings.CloseWeChatView, opts, logger) {
+					if handle_article_page_load(ctx, &article_states, opened_articles_path, settings.CloseWeChatView, logger) {
 						return
 					}
 					mark_article_reload(&article_states, normalize_article_url(ctx.Req.URL))
 				}
-				auto_open_article_from_referer(ctx, &article_states, &close_pending, opened_articles_path, settings.CloseWeChatView, settings.TimelineUrl, opts, logger)
+				auto_open_article_from_referer(ctx, &article_states, &close_pending, opened_articles_path, settings.CloseWeChatView, logger)
 			}
 			frontend.MockStaticAsset(ctx.Req.URL.Path, ctx.Req.Header, func(status int, headers map[string]string, body string) {
 				ctx.Mock(status, headers, body)
@@ -458,60 +354,33 @@ func is_article_page_url(u *url.URL) bool {
 
 // handle_article_page_load 破茧：文章页加载请求直接在系统浏览器打开，
 // 并返回一个自动关闭的本地页面，让微信内置浏览器不再展示文章。
-// timeline_target_url 拼接时间线URL，附 biz 参数聚焦该公众号
-func timeline_target_url(base, biz string) string {
-	if base == "" {
-		return ""
-	}
-	if biz == "" {
-		return base
-	}
-	sep := "?"
-	if strings.Contains(base, "?") {
-		sep = "&"
-	}
-	return base + sep + "biz=" + url.QueryEscape(biz)
-}
-
-func handle_article_page_load(ctx *echo.Context, states *sync.Map, persist_path string, timeline_url string, close_wechat_view bool, opts RuntimeOptions, logger *zerolog.Logger) bool {
+func handle_article_page_load(ctx *echo.Context, states *sync.Map, persist_path string, close_wechat_view bool, logger *zerolog.Logger) bool {
 	req_url := ctx.Req.URL
 	clean_url := build_clean_article_url(req_url)
 	state := get_article_state(states, normalize_article_url(req_url))
 	should_open, duplicate := state.decide_page_load(time.Now())
-	articleWillOpen := opts.OpenArticle && should_open
-	timelineWillOpen := opts.OpenTimeline && timeline_url != ""
-	// 两个开关都关：保持微信原样，不 mock（让文章在微信正常加载）
-	if !articleWillOpen && !timelineWillOpen {
-		if opts.OpenArticle && duplicate {
+	if !should_open {
+		if duplicate {
 			fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
 		}
-		return false
+		return false // 保持微信原样，让文章正常加载
 	}
 	if close_wechat_view {
 		close_foreground_wechat_view(logger)
 	}
-	if articleWillOpen {
-		fmt.Printf("\n破茧 - 在系统浏览器中打开公众号文章\n%s\n\n", clean_url)
-		if logger != nil {
-			logger.Info().Str("article", clean_url).Msg("pojian open article in system browser")
-		}
-		state.set_last_url(clean_url)
-		if persist_path != "" {
-			save_article_states(states, persist_path)
-		}
-		_ = system.OpenURL(clean_url)
-	} else if opts.OpenArticle && duplicate {
-		fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
+	fmt.Printf("\n破茧 - 在系统浏览器中打开公众号文章\n%s\n\n", clean_url)
+	if logger != nil {
+		logger.Info().Str("article", clean_url).Msg("pojian open article in system browser")
 	}
-	if timelineWillOpen {
-		target := timeline_target_url(timeline_url, req_url.Query().Get("__biz"))
-		fmt.Printf("\n破茧 - 在系统浏览器中打开公众号时间线\n%s\n\n", target)
-		_ = system.OpenURL(target)
+	state.set_last_url(clean_url)
+	if persist_path != "" {
+		save_article_states(states, persist_path)
 	}
+	_ = system.OpenURL(clean_url)
 	ctx.Mock(200, map[string]string{
 		"Content-Type":  "text/html; charset=utf-8",
 		"Cache-Control": "no-store",
-	}, build_close_page_html(articleWillOpen, duplicate))
+	}, build_close_page_html(true, false))
 	return true
 }
 
@@ -581,7 +450,7 @@ setTimeout(function () { go_back("t2600"); }, 2600);
 }
 // auto_open_article_from_referer 破茧：从代理请求的 Referer 识别文章并自动在系统浏览器打开
 // （兜底路径：当文章 HTML 请求未走代理时仍可通过 Referer 检测）
-func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_pending *sync.Map, persist_path string, close_wechat_view bool, timeline_url string, opts RuntimeOptions, logger *zerolog.Logger) {
+func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_pending *sync.Map, persist_path string, close_wechat_view bool, logger *zerolog.Logger) {
 	referer := ctx.Req.Header.Get("Referer")
 	if referer == "" {
 		return
@@ -591,15 +460,7 @@ func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_p
 		return
 	}
 	if ref_url.Host != "mp.weixin.qq.com" || !is_article_page_url(ref_url) {
-		// 破茧：Referer 是公众号主页/列表页等且带完整凭证时也捕获
-		if is_full_credential_url(ref_url) {
-			capture_credential_probe(ref_url.String(), logger)
-		}
 		return
-	}
-	// 破茧凭证采集：兜底路径捕获文章Referer完整URL（原生直开文章不经代理，凭证在Referer里）
-	if ref_url.Query().Get("__biz") != "" {
-		capture_credential_probe(ref_url.String(), logger)
 	}
 	article_key := normalize_article_url(ref_url)
 	should_open, duplicate := true, false
@@ -611,46 +472,30 @@ func auto_open_article_from_referer(ctx *echo.Context, states *sync.Map, close_p
 		}
 	}
 	clean_url := build_clean_article_url(ref_url)
-	articleWillOpen := opts.OpenArticle && should_open
-	timelineWillOpen := opts.OpenTimeline && timeline_url != ""
-	// 两个开关都关：保持微信原样，不开系统浏览器、不关微信窗口
-	if !articleWillOpen && !timelineWillOpen {
-		if opts.OpenArticle && duplicate {
+	if !should_open {
+		if duplicate {
 			fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
 		}
 		return
 	}
 	if article_key != "" && close_pending != nil {
-		pending_reason := "opened"
-		if duplicate {
-			pending_reason = "duplicate"
-		}
-		close_pending.Store(article_key, pending_reason)
+		close_pending.Store(article_key, "opened")
 	}
 	// 先关微信窗口（此时前台还是微信文章页），再开系统浏览器（避免焦点被抢后关错窗口）
 	if close_wechat_view {
 		close_foreground_wechat_view(logger)
 	}
-	if articleWillOpen {
-		fmt.Printf("\n破茧 - 在系统浏览器中打开公众号文章\n%s\n\n", clean_url)
-		if logger != nil {
-			logger.Info().Str("component", "pojian-diag").Str("via", "referer-fallback").Str("article", clean_url).Msg("pojian open article in system browser")
-		}
-		if article_key != "" {
-			get_article_state(states, article_key).set_last_url(clean_url)
-		}
-		if persist_path != "" {
-			save_article_states(states, persist_path)
-		}
-		_ = system.OpenURL(clean_url)
-	} else if opts.OpenArticle && duplicate {
-		fmt.Printf("\n破茧 - 检测到重复打开，已跳过（%d天内已打开过）\n%s\n\n", int(articleOpenDedupWindow.Hours()/24), clean_url)
+	fmt.Printf("\n破茧 - 在系统浏览器中打开公众号文章\n%s\n\n", clean_url)
+	if logger != nil {
+		logger.Info().Str("component", "pojian-diag").Str("via", "referer-fallback").Str("article", clean_url).Msg("pojian open article in system browser")
 	}
-	if timelineWillOpen {
-		target := timeline_target_url(timeline_url, ref_url.Query().Get("__biz"))
-		fmt.Printf("\n破茧 - 在系统浏览器中打开公众号时间线\n%s\n\n", target)
-		_ = system.OpenURL(target)
+	if article_key != "" {
+		get_article_state(states, article_key).set_last_url(clean_url)
 	}
+	if persist_path != "" {
+		save_article_states(states, persist_path)
+	}
+	_ = system.OpenURL(clean_url)
 }
 
 // close_foreground_wechat_view 破茧：关闭当前前台的微信内置浏览器窗口（仅当属于 WeChatAppEx 进程）

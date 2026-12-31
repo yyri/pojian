@@ -9,7 +9,6 @@ type OfficialAccountConfig struct {
 	Enabled                   bool     `json:"officialAccountEnabled"`
 	OpenInSystemBrowser       bool     `json:"openInSystemBrowser"`     // 公众号文章自动用系统浏览器打开
 	CloseWeChatView           bool     `json:"closeWeChatView"`         // 文章不在微信内置浏览器打开，直接转系统浏览器并自动关闭微信页面
-	TimelineUrl               string   `json:"timelineUrl"`             // 设置后点开文章改为打开此时间线URL(附?biz=)，如 http://localhost:2024
 	DebugShowError            bool     `json:"debugShowError"`
 	Protocol                  string   `json:"protocol"`
 	Hostname                  string   `json:"hostname"`
