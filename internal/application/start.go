@@ -20,7 +20,6 @@ import (
 	"wx_channel/internal/api"
 	"wx_channel/internal/assets"
 	"wx_channel/internal/buildtags"
-	"wx_channel/internal/companion"
 	"wx_channel/internal/config"
 	"wx_channel/internal/database"
 	"wx_channel/internal/events"
@@ -51,7 +50,8 @@ func printFeatures(cfg *config.Config) {
 	fmt.Println("当前功能：")
 	fmt.Printf("  · 公众号文章自动转系统浏览器：%s\n", onOff(cfg.GetBool("mp.openInSystemBrowser")))
 	fmt.Printf("  · 微信内文章页自动关闭：%s\n", onOff(cfg.GetBool("mp.closeWeChatView")))
-	fmt.Println("  · engineConfig 守护：自动维持视频号网页版（随启动自动拉起）")
+	// engineConfig 守护已停用（需要时手工运行 _pojian_engine_guard.py）
+	// fmt.Println("  · engineConfig 守护：自动维持视频号网页版（随启动自动拉起）")
 	fmt.Println("  · 视频号 / 公众号文章下载（上游功能）")
 	fmt.Println("  · 文章打开一周去重（跨重启）")
 	fmt.Println()
@@ -79,8 +79,8 @@ func Start(cfg *config.Config) error {
 	}
 	fmt.Printf("破茧而出，跳出微信的封闭生态\n\n")
 
-	// 拉起伴生服务（engineConfig 守护），已在运行则跳过
-	companion.Start(cfg.Logger())
+	// 已停用：engineConfig 守护不再随破茧自动拉起，视频号异常时手工运行 _pojian_engine_guard.py
+	// companion.Start(cfg.Logger())
 
 	printFeatures(cfg)
 
